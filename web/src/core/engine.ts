@@ -2,6 +2,7 @@ import {
   appendMessage,
   applyExamDiagnosis,
   applyExtractionPatch,
+  computeBrainDiff,
   serializeBrainForExam,
   traceRuleOrigins,
   type TracedOrigin,
@@ -20,6 +21,7 @@ import {
   type ExamDiagnosis,
   type ExamQuestion,
   type StudentLevel,
+  type TeachingImageAttachment,
   type TeachingMessage,
 } from './brain/schema.js';
 import {
@@ -78,13 +80,22 @@ export class ApprenticeEngine {
   async teach(
     brain: ApprenticeBrain,
     studentText: string,
-    options?: { onReplyStream?: (partialReply: string) => void }
+    options?: {
+      onReplyStream?: (partialReply: string) => void;
+      signal?: AbortSignal;
+      images?: TeachingImageAttachment[];
+    }
   ): Promise<TeachTurnResult> {
-    const step1 = appendMessage(brain, 'student', studentText);
+    const images = options?.images && options.images.length > 0 ? options.images : undefined;
+    const effectiveText = studentText.trim() || (images ? '（附带讲解图片）' : '');
+    const step1 = appendMessage(brain, 'student', effectiveText, Date.now(), undefined, {
+      images,
+    });
 
-    const extractMessages = buildExtractorMessages(step1.brain, studentText);
+    const extractMessages = buildExtractorMessages(step1.brain, effectiveText, images);
     const patch = await this.llm.completeJson(extractMessages, BrainExtractionPatchSchema, {
       temperature: 0.1,
+      signal: options?.signal,
     });
 
     const patchedBrain = applyExtractionPatch(step1.brain, patch, step1.message.id);
@@ -95,14 +106,25 @@ export class ApprenticeEngine {
       patchedBrain.sessionMode === 'freetalk' ? brain.messages.slice(-4) : [];
     const teachMessages = buildApprenticeTeachMessages(
       isolatedView,
-      studentText,
-      recentHistory
+      effectiveText,
+      recentHistory,
+      images
     );
     const apprenticeReply = await this.llm.completeJson(teachMessages, ApprenticeChatReplySchema, {
       temperature: patchedBrain.sessionMode === 'freetalk' ? 0.8 : 0.7,
       streamField: options?.onReplyStream ? 'reply' : undefined,
       onStreamText: options?.onReplyStream,
+      signal: options?.signal,
     });
+
+    const diff = computeBrainDiff(brain, patchedBrain);
+    const hasDiff =
+      diff.addedConceptIds.length > 0 ||
+      diff.updatedConceptIds.length > 0 ||
+      diff.addedRuleIds.length > 0 ||
+      diff.updatedRuleIds.length > 0 ||
+      diff.removedRuleIds.length > 0 ||
+      diff.resolvedGapCount > 0;
 
     const openGaps = patchedBrain.gaps.filter((g) => !g.resolved);
     const openGapById = new Map(openGaps.map((g) => [g.id, g]));
@@ -128,7 +150,8 @@ export class ApprenticeEngine {
       'apprentice',
       apprenticeReply.reply,
       Date.now(),
-      turnGapIds
+      turnGapIds,
+      { brainDiff: hasDiff ? diff : undefined }
     );
 
     return {

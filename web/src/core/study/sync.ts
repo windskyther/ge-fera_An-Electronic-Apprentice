@@ -47,6 +47,7 @@ export interface SessionSnapshotPayload {
   linkedCaptureId?: string;
   linkedLocation?: string;
   title: string;
+  pinned?: boolean;
   mode?: SessionMode;
   presetId: string | null;
   brain: ApprenticeBrain;

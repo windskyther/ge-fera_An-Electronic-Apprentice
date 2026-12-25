@@ -198,7 +198,7 @@ export function ApprenticeMark({
       width={size}
       height={size}
       viewBox="0 0 72 72"
-      className="shrink-0 overflow-visible"
+      className="gf-apprentice-svg shrink-0 overflow-visible"
       aria-label={`${t.avatarStageTitle}: ${stageMeta.title}`}
     >
       <g key={stage} className="animate-ea-node" style={{ transformOrigin: '36px 40px' }}>

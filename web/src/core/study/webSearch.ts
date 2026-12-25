@@ -494,12 +494,31 @@ export interface PerformWebSearchOptions {
   timeoutMs?: number;
   limit?: number;
   fetchImpl?: typeof fetch;
+  /** Optional AbortSignal to cancel the search phase immediately */
+  signal?: AbortSignal;
 }
 
-function createTimedFetch(baseFetch: typeof fetch, timeoutMs: number): typeof fetch {
+function createTimedFetch(
+  baseFetch: typeof fetch,
+  timeoutMs: number,
+  externalSignal?: AbortSignal
+): typeof fetch {
   return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    if (externalSignal?.aborted) {
+      throw new Error('Web search aborted');
+    }
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     let timerId: ReturnType<typeof setTimeout> | null = null;
+    const onExternalAbort = () => {
+      try {
+        controller?.abort();
+      } catch {
+        // ignore abort errors
+      }
+    };
+    if (externalSignal && controller) {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
 
     const timeoutPromise = new Promise<never>((_, reject) => {
       timerId = setTimeout(() => {
@@ -512,13 +531,26 @@ function createTimedFetch(baseFetch: typeof fetch, timeoutMs: number): typeof fe
       }, timeoutMs);
     });
 
+    const abortPromise = externalSignal
+      ? new Promise<never>((_, reject) => {
+          externalSignal.addEventListener('abort', () => reject(new Error('Web search aborted')), {
+            once: true,
+          });
+        })
+      : null;
+
     try {
       const mergedInit: RequestInit = controller
         ? { ...init, signal: init?.signal ?? controller.signal }
         : { ...init };
-      return await Promise.race([baseFetch(input, mergedInit), timeoutPromise]);
+      const racers: Array<Promise<Response>> = [baseFetch(input, mergedInit), timeoutPromise];
+      if (abortPromise) racers.push(abortPromise);
+      return await Promise.race(racers);
     } finally {
       if (timerId !== null) clearTimeout(timerId);
+      if (externalSignal && controller) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
     }
   };
 }
@@ -530,6 +562,7 @@ function createTimedFetch(baseFetch: typeof fetch, timeoutMs: number): typeof fe
 export async function performWebSearch(
   options: PerformWebSearchOptions
 ): Promise<WebSearchResult[]> {
+  if (options.signal?.aborted) return [];
   const rawQuery = options.query.trim();
   if (!rawQuery) return [];
   const cleanQuery = normalizeSearchQuery(rawQuery);
@@ -537,11 +570,12 @@ export async function performWebSearch(
   const baseFetch = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const reqTimeout = options.requestTimeoutMs ?? 4800;
   const totalTimeout = options.timeoutMs ?? 6500;
-  const fetchImpl = createTimedFetch(baseFetch, reqTimeout);
+  const fetchImpl = createTimedFetch(baseFetch, reqTimeout, options.signal);
   const key = options.searchApiKey?.trim() ?? '';
   const lang = options.language ?? 'zh';
 
   const runSearch = async (): Promise<WebSearchResult[]> => {
+    if (options.signal?.aborted) return [];
     // 1. Optional dedicated search API key (Tavily `tvly-...` or Bocha `sk-...`)
     if (key) {
       try {
@@ -554,6 +588,7 @@ export async function performWebSearch(
         // fall through
       }
     }
+    if (options.signal?.aborted) return [];
 
     // 2. DeepSeek official Search API (reuses user's existing DeepSeek API key — zero extra setup)
     if (
@@ -575,6 +610,7 @@ export async function performWebSearch(
         // fall through
       }
     }
+    if (options.signal?.aborted) return [];
 
     // 3. Zero-key fallback: real-time Google News RSS (zh-CN / en-US) + Simplified Chinese Wikipedia + academic-only OpenAlex
     const fallbackTasks: Array<Promise<WebSearchResult[]>> = [
@@ -606,8 +642,13 @@ export async function performWebSearch(
   };
 
   let ceilingTimer: ReturnType<typeof setTimeout> | null = null;
+  let onSignalAbort: (() => void) | null = null;
   const ceilingPromise = new Promise<WebSearchResult[]>((resolve) => {
     ceilingTimer = setTimeout(() => resolve([]), totalTimeout);
+    if (options.signal) {
+      onSignalAbort = () => resolve([]);
+      options.signal.addEventListener('abort', onSignalAbort, { once: true });
+    }
   });
 
   try {
@@ -616,5 +657,8 @@ export async function performWebSearch(
     return [];
   } finally {
     if (ceilingTimer !== null) clearTimeout(ceilingTimer);
+    if (options.signal && onSignalAbort) {
+      options.signal.removeEventListener('abort', onSignalAbort);
+    }
   }
 }

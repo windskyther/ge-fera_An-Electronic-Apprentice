@@ -2,8 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
   ArrowUpRight,
+  BookmarkPlus,
   BookOpen,
   Brain,
+  CalendarPlus,
+  Check,
+  ChevronDown,
+  Copy,
   Eye,
   FileText,
   FolderKanban,
@@ -11,6 +16,8 @@ import {
   Loader2,
   Mic,
   Paperclip,
+  Pencil,
+  RotateCcw,
   ScanText,
   Square,
   SquarePen,
@@ -42,6 +49,7 @@ import {
 } from '../../hooks/useMobileComposerLift.js';
 import { GeFeraWordmark } from '../Brand/GeFeraWordmark.js';
 import { RichStudyText } from '../RichText/RichStudyText.js';
+import type { ApiProfile } from '../../store/db.js';
 
 export interface StagedHomeImage {
   id: string;
@@ -56,12 +64,33 @@ interface HomeChatProps {
   dismissedReviewIds: string[];
   isRouting: boolean;
   streamingReply?: string;
+  apiProfiles?: ApiProfile[];
+  activeApiProfileId?: string;
+  isLiveMode?: boolean;
+  onSwitchApiProfile?: (profileId: string) => Promise<void>;
   onSend: (
     text: string,
     files: ParsedDocumentWithBinary[],
     images: Array<{ fileName: string; dataUrl: string }>,
     options?: { webSearch?: boolean }
   ) => Promise<void>;
+  onStop: () => void;
+  onRegenerate: (options?: { webSearch?: boolean }) => Promise<void>;
+  onEditResend: (
+    messageId: string,
+    newContent: string,
+    options?: { webSearch?: boolean }
+  ) => Promise<void>;
+  onSaveMessageAsNote: (params: {
+    courseId: string;
+    title: string;
+    content: string;
+  }) => Promise<void>;
+  onSaveMessageAsReview: (params: {
+    courseId: string;
+    frontPrompt: string;
+    backReference: string;
+  }) => Promise<void>;
   onClearMessages: () => Promise<void>;
   onTriggerAction: (action: HomeRouteActionBadge) => void;
   onOpenCitation: (citation: NonNullable<HomeChatMessage['citations']>[number]) => void;
@@ -95,7 +124,16 @@ export function HomeChat({
   dismissedReviewIds,
   isRouting,
   streamingReply = '',
+  apiProfiles,
+  activeApiProfileId,
+  isLiveMode = false,
+  onSwitchApiProfile,
   onSend,
+  onStop,
+  onRegenerate,
+  onEditResend,
+  onSaveMessageAsNote,
+  onSaveMessageAsReview,
   onClearMessages,
   onTriggerAction,
   onOpenCitation,
@@ -123,10 +161,24 @@ export function HomeChat({
   const [activeReviewId, setActiveReviewId] = useState<string | null>(null);
   const [isClosingDrawer, setIsClosingDrawer] = useState(false);
   const [answerRevealed, setAnswerRevealed] = useState(false);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editingDraft, setEditingDraft] = useState('');
+  const [saveMenu, setSaveMenu] = useState<{ msgId: string; kind: 'note' | 'review' } | null>(null);
+  const [saveFeedback, setSaveFeedback] = useState<{
+    msgId: string;
+    kind: 'note' | 'review';
+    label: string;
+  } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const closeDrawerTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const saveFeedbackTimerRef = useRef<number | null>(null);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
+  const saveMenuRef = useRef<HTMLDivElement | null>(null);
   const voiceCtrlRef = useRef<VoiceDictationController | null>(null);
 
   // Mobile FLIP smooth transitions for Logo (30% damped lift) & Composer on soft keyboard open/close
@@ -352,9 +404,144 @@ export function HomeChat({
       if (closeDrawerTimerRef.current !== null) {
         window.clearTimeout(closeDrawerTimerRef.current);
       }
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      if (saveFeedbackTimerRef.current !== null) {
+        window.clearTimeout(saveFeedbackTimerRef.current);
+      }
       voiceCtrlRef.current?.stop();
     };
   }, []);
+
+  useEffect(() => {
+    if (editingMsgId && !messages.some((m) => m.id === editingMsgId)) {
+      setEditingMsgId(null);
+      setEditingDraft('');
+    }
+  }, [messages, editingMsgId]);
+
+  useEffect(() => {
+    if (!saveMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (saveMenuRef.current && !saveMenuRef.current.contains(e.target as Node)) {
+        setSaveMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSaveMenu(null);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [saveMenu]);
+
+  const deriveTitleFromMessage = (prevUserContent: string, assistantContent: string): string => {
+    const source = prevUserContent.trim() || assistantContent.trim();
+    const firstLine =
+      source
+        .split('\n')
+        .map((l) => stripMathMarkers(l.replace(/^#{1,4}\s+/, '').replace(/^[-*+]\s+/, '').replace(/\*\*/g, '')))
+        .find((l) => l.length > 0) ?? '';
+    return firstLine.slice(0, 32) || (lang === 'en' ? 'Chat Note' : '对话摘记');
+  };
+
+  const executeSaveMessage = async (
+    course: Course,
+    msg: HomeChatMessage,
+    prevUserContent: string,
+    kind: 'note' | 'review'
+  ) => {
+    setSaveMenu(null);
+    if (kind === 'note') {
+      await onSaveMessageAsNote({
+        courseId: course.id,
+        title: deriveTitleFromMessage(prevUserContent, msg.content),
+        content: msg.content,
+      });
+    } else {
+      const promptBase =
+        prevUserContent.trim() || deriveTitleFromMessage('', msg.content);
+      await onSaveMessageAsReview({
+        courseId: course.id,
+        frontPrompt: promptBase.slice(0, 200),
+        backReference: msg.content,
+      });
+    }
+    const label =
+      kind === 'note'
+        ? t.chatSavedNoteToast(course.name)
+        : t.chatSavedReviewToast(course.name);
+    setSaveFeedback({ msgId: msg.id, kind, label });
+    if (saveFeedbackTimerRef.current !== null) window.clearTimeout(saveFeedbackTimerRef.current);
+    saveFeedbackTimerRef.current = window.setTimeout(() => {
+      saveFeedbackTimerRef.current = null;
+      setSaveFeedback((prev) =>
+        prev && prev.msgId === msg.id && prev.kind === kind ? null : prev
+      );
+    }, 1800);
+  };
+
+  const handleSaveButtonClick = (
+    msg: HomeChatMessage,
+    prevUserContent: string,
+    kind: 'note' | 'review'
+  ) => {
+    if (courses.length === 0) return;
+    if (courses.length === 1) {
+      void executeSaveMessage(courses[0], msg, prevUserContent, kind);
+      return;
+    }
+    setSaveMenu((prev) =>
+      prev && prev.msgId === msg.id && prev.kind === kind ? null : { msgId: msg.id, kind }
+    );
+  };
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setProfileMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [profileMenuOpen]);
+
+  const handleCopyMessage = async (msgId: string, content: string) => {
+    try {
+      await navigator.clipboard.writeText(content);
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = content;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        return;
+      }
+    }
+    setCopiedMsgId(msgId);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedMsgId((prev) => (prev === msgId ? null : prev));
+    }, 1600);
+  };
 
   useEffect(() => {
     if (!activeReviewId) return;
@@ -808,19 +995,74 @@ export function HomeChat({
             <Globe className="h-3.5 w-3.5 shrink-0" />
             {webSearchEnabled && <span>{t.homeWebSearchLabel}</span>}
           </button>
+
+          {isLiveMode && apiProfiles && apiProfiles.length > 1 && onSwitchApiProfile && (() => {
+            const activeProf =
+              apiProfiles.find((p) => p.id === activeApiProfileId) ?? apiProfiles[0];
+            return (
+              <div ref={profileMenuRef} className="relative">
+                <button
+                  type="button"
+                  disabled={isRouting}
+                  onClick={() => setProfileMenuOpen((v) => !v)}
+                  title={t.homeSwitchProfileTitle}
+                  className="inline-flex h-7 max-w-[130px] items-center gap-1 rounded-full border border-[#e7e0d9] bg-white px-2.5 text-[11.5px] font-medium text-[#44403c] transition-all hover:border-[#cfc6bd] hover:text-[#1c1917] active:scale-95 disabled:opacity-50 cursor-pointer"
+                >
+                  <span className="truncate">{activeProf.name || activeProf.model}</span>
+                  <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
+                </button>
+                {profileMenuOpen && (
+                  <div className="animate-ea-fade-up absolute bottom-full left-0 z-30 mb-1.5 min-w-[168px] overflow-hidden rounded-xl border border-[#e7e0d9] bg-white py-1 shadow-lg">
+                    {apiProfiles.map((prof) => {
+                      const isActive = prof.id === activeProf.id;
+                      return (
+                        <button
+                          key={prof.id}
+                          type="button"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            void onSwitchApiProfile(prof.id);
+                          }}
+                          className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                            isActive
+                              ? 'bg-[#f5f0eb] font-medium text-[#1c1917]'
+                              : 'text-[#57534e] hover:bg-[#faf6f2] hover:text-[#1c1917]'
+                          }`}
+                        >
+                          <span className="truncate">{prof.name || prof.model}</span>
+                          {isActive && <Check className="h-3.5 w-3.5 shrink-0 text-[#1c1917]" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
-        <button
-          type="submit"
-          disabled={
-            (!draft.trim() && stagedFiles.length === 0 && stagedImages.length === 0) ||
-            isRouting ||
-            isParsing
-          }
-          className="flex h-7 w-7 items-center justify-center rounded-full bg-[#1c1917] text-white transition-all hover:bg-[#332e2b] active:scale-90 disabled:cursor-not-allowed disabled:bg-[#e7e0d9] disabled:text-[#a8a29e] cursor-pointer"
-        >
-          {isRouting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowUp className="h-3.5 w-3.5" />}
-        </button>
+        {isRouting ? (
+          <button
+            type="button"
+            onClick={onStop}
+            title={t.chatStop}
+            aria-label={t.chatStop}
+            className="flex h-7 w-7 items-center justify-center rounded-full bg-[#1c1917] text-white transition-all hover:bg-[#332e2b] active:scale-90 cursor-pointer"
+          >
+            <Square className="h-2.5 w-2.5 fill-current" />
+          </button>
+        ) : (
+          <button
+            type="submit"
+            disabled={
+              (!draft.trim() && stagedFiles.length === 0 && stagedImages.length === 0) ||
+              isParsing
+            }
+            className="flex h-7 w-7 items-center justify-center rounded-full bg-[#1c1917] text-white transition-all hover:bg-[#332e2b] active:scale-90 disabled:cursor-not-allowed disabled:bg-[#e7e0d9] disabled:text-[#a8a29e] cursor-pointer"
+          >
+            <ArrowUp className="h-3.5 w-3.5" />
+          </button>
+        )}
       </div>
     </form>
   );
@@ -911,10 +1153,14 @@ export function HomeChat({
 
       <div className="min-h-0 min-w-0 w-full flex-1 overflow-x-hidden overflow-y-auto px-4 py-5 sm:px-5">
         <div className="mx-auto w-full min-w-0 max-w-[720px] space-y-6">
-          {messages.map((msg) => {
+          {messages.map((msg, msgIdx) => {
             if (msg.role === 'user') {
+              const isEditing = editingMsgId === msg.id;
               return (
-                <div key={msg.id} className="animate-ea-fade-up flex min-w-0 flex-col items-end gap-1.5">
+                <div
+                  key={msg.id}
+                  className="group animate-ea-fade-up flex min-w-0 flex-col items-end gap-1.5"
+                >
                   {msg.attachments && msg.attachments.length > 0 && (
                     <div className="flex flex-wrap justify-end gap-1.5">
                       {msg.attachments.map((att, i) => (
@@ -928,14 +1174,104 @@ export function HomeChat({
                       ))}
                     </div>
                   )}
-                  {msg.content && (
-                    <div className="min-w-0 max-w-[85%] overflow-hidden rounded-2xl bg-[#efeae4] px-4 py-3 text-[14.5px] leading-relaxed text-[#1c1917]">
-                      <RichStudyText content={msg.content} compact />
+                  {isEditing ? (
+                    <div className="w-full max-w-[560px] rounded-2xl border border-[#e7e0d9] bg-white p-3 copilot-card-shadow space-y-2.5">
+                      <textarea
+                        autoFocus
+                        rows={3}
+                        value={editingDraft}
+                        onChange={(e) => setEditingDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setEditingMsgId(null);
+                            setEditingDraft('');
+                          } else if (
+                            e.key === 'Enter' &&
+                            (!e.shiftKey || e.ctrlKey || e.metaKey)
+                          ) {
+                            e.preventDefault();
+                            const trimmed = editingDraft.trim();
+                            if (trimmed && !isRouting) {
+                              setEditingMsgId(null);
+                              setEditingDraft('');
+                              void onEditResend(msg.id, trimmed, {
+                                webSearch: webSearchEnabled,
+                              });
+                            }
+                          }
+                        }}
+                        className="w-full resize-none bg-transparent text-[14px] leading-relaxed text-[#1c1917] focus:outline-none"
+                      />
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingMsgId(null);
+                            setEditingDraft('');
+                          }}
+                          className="rounded-full px-3 py-1 text-xs font-medium text-[#6e6760] transition-colors hover:bg-[#efeae4] hover:text-[#1c1917] cursor-pointer"
+                        >
+                          {t.chatEditCancel}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!editingDraft.trim() || isRouting}
+                          onClick={() => {
+                            const trimmed = editingDraft.trim();
+                            if (!trimmed || isRouting) return;
+                            setEditingMsgId(null);
+                            setEditingDraft('');
+                            void onEditResend(msg.id, trimmed, {
+                              webSearch: webSearchEnabled,
+                            });
+                          }}
+                          className="rounded-full bg-[#1c1917] px-3.5 py-1 text-xs font-medium text-white transition-colors hover:bg-[#332e2b] disabled:opacity-45 cursor-pointer"
+                        >
+                          {t.chatEditSave}
+                        </button>
+                      </div>
                     </div>
+                  ) : (
+                    msg.content && (
+                      <>
+                        <div className="min-w-0 max-w-[85%] overflow-hidden rounded-2xl bg-[#efeae4] px-4 py-3 text-[14.5px] leading-relaxed text-[#1c1917]">
+                          <RichStudyText content={msg.content} compact />
+                        </div>
+                        {!isRouting && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingMsgId(msg.id);
+                              setEditingDraft(msg.content);
+                            }}
+                            title={t.chatEdit}
+                            aria-label={t.chatEdit}
+                            className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-[#9b938b] opacity-60 transition-all hover:bg-[#efeae4] hover:text-[#1c1917] sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 cursor-pointer"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                        )}
+                      </>
+                    )
                   )}
                 </div>
               );
             }
+
+            const prevUserMsg = [...messages.slice(0, msgIdx)]
+              .reverse()
+              .find((m) => m.role === 'user');
+            const prevUserContent = prevUserMsg?.content ?? '';
+            const isLatestAssistant =
+              msgIdx === messages.length - 1 && Boolean(prevUserMsg);
+            const isCopied = copiedMsgId === msg.id;
+            const isNoteSaved =
+              saveFeedback?.msgId === msg.id && saveFeedback.kind === 'note';
+            const isReviewSaved =
+              saveFeedback?.msgId === msg.id && saveFeedback.kind === 'review';
+            const activeSaveKind =
+              saveMenu?.msgId === msg.id ? saveMenu.kind : null;
 
             return (
               <div key={msg.id} className="animate-ea-fade-up min-w-0 w-full space-y-2.5">
@@ -991,6 +1327,104 @@ export function HomeChat({
                     ))}
                   </div>
                 )}
+
+                <div className="relative flex flex-wrap items-center gap-1 pt-0.5 text-[#9b938b]">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyMessage(msg.id, msg.content)}
+                    title={isCopied ? t.chatCopied : t.chatCopy}
+                    aria-label={isCopied ? t.chatCopied : t.chatCopy}
+                    className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors hover:bg-[#efeae4] hover:text-[#1c1917] cursor-pointer"
+                  >
+                    {isCopied ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-700" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+
+                  {isLatestAssistant && !isRouting && (
+                    <button
+                      type="button"
+                      onClick={() => void onRegenerate({ webSearch: webSearchEnabled })}
+                      title={t.chatRegenerate}
+                      aria-label={t.chatRegenerate}
+                      className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors hover:bg-[#efeae4] hover:text-[#1c1917] cursor-pointer"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+
+                  {courses.length > 0 && (
+                    <div
+                      ref={activeSaveKind ? saveMenuRef : undefined}
+                      className="relative flex items-center gap-1"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleSaveButtonClick(msg, prevUserContent, 'note')}
+                        title={t.chatSaveNote}
+                        aria-label={t.chatSaveNote}
+                        className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors hover:bg-[#efeae4] hover:text-[#1c1917] cursor-pointer"
+                      >
+                        {isNoteSaved ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-700" />
+                        ) : (
+                          <BookmarkPlus className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleSaveButtonClick(msg, prevUserContent, 'review')}
+                        title={t.chatSaveReview}
+                        aria-label={t.chatSaveReview}
+                        className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors hover:bg-[#efeae4] hover:text-[#1c1917] cursor-pointer"
+                      >
+                        {isReviewSaved ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-700" />
+                        ) : (
+                          <CalendarPlus className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+
+                      {activeSaveKind && (
+                        <div className="animate-ea-fade-up absolute bottom-full left-0 z-30 mb-1.5 min-w-[176px] overflow-hidden rounded-xl border border-[#e7e0d9] bg-white py-1 shadow-lg">
+                          <div className="px-3 py-1 text-[10px] font-medium text-[#9b938b]">
+                            {activeSaveKind === 'note' ? t.chatSaveNote : t.chatSaveReview} · {t.chatPickCourse}
+                          </div>
+                          {courses.map((course) => (
+                            <button
+                              key={course.id}
+                              type="button"
+                              onClick={() =>
+                                void executeSaveMessage(
+                                  course,
+                                  msg,
+                                  prevUserContent,
+                                  activeSaveKind
+                                )
+                              }
+                              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#44403c] transition-colors hover:bg-[#f5f0eb] hover:text-[#1c1917] cursor-pointer"
+                            >
+                              <span
+                                className="h-2 w-2 shrink-0 rounded-full"
+                                style={{ backgroundColor: course.accentColor }}
+                              />
+                              <span className="truncate">{course.name}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {saveFeedback?.msgId === msg.id && (
+                    <span className="ml-1 text-[11px] text-emerald-700 animate-ea-fade-in">
+                      {saveFeedback.label}
+                    </span>
+                  )}
+                </div>
               </div>
             );
           })}

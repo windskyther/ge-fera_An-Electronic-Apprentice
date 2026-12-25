@@ -6,8 +6,11 @@ import type {
   KnowledgeGap,
   LearnedRule,
   NodeOrigin,
+  NodeStatus,
   SessionMode,
   StudentLevel,
+  TeachingBrainDiff,
+  TeachingImageAttachment,
   TeachingMessage,
 } from './schema.js';
 
@@ -66,7 +69,11 @@ export function appendMessage(
   role: 'student' | 'apprentice',
   content: string,
   timestamp = Date.now(),
-  gapIds?: string[]
+  gapIds?: string[],
+  extras?: {
+    brainDiff?: TeachingBrainDiff;
+    images?: TeachingImageAttachment[];
+  }
 ): { brain: ApprenticeBrain; message: TeachingMessage } {
   const message: TeachingMessage = {
     id: nextId('m', brain.messages.map((m) => m.id)),
@@ -74,6 +81,8 @@ export function appendMessage(
     content: content.trim(),
     timestamp,
     ...(gapIds !== undefined ? { gapIds: dedupeStrings(gapIds) } : {}),
+    ...(extras?.brainDiff ? { brainDiff: extras.brainDiff } : {}),
+    ...(extras?.images && extras.images.length > 0 ? { images: extras.images } : {}),
   };
   return {
     message,
@@ -81,6 +90,201 @@ export function appendMessage(
       ...brain,
       messages: [...brain.messages, message],
     },
+  };
+}
+
+/**
+ * Computes a concise structural diff between two brain states so each apprentice reply
+ * can display clickable Brain Diff pills directly in the teaching chat stream.
+ */
+export function computeBrainDiff(
+  before: ApprenticeBrain,
+  after: ApprenticeBrain
+): TeachingBrainDiff {
+  const beforeConcepts = new Map(before.concepts.map((c) => [c.id, c]));
+  const addedConceptIds: string[] = [];
+  const updatedConceptIds: string[] = [];
+
+  for (const c of after.concepts) {
+    const prev = beforeConcepts.get(c.id);
+    if (!prev) {
+      addedConceptIds.push(c.id);
+    } else if (
+      prev.label !== c.label ||
+      prev.understanding !== c.understanding ||
+      prev.status !== c.status ||
+      prev.updatedAt !== c.updatedAt
+    ) {
+      updatedConceptIds.push(c.id);
+    }
+  }
+
+  const beforeRules = new Map(before.rules.map((r) => [r.id, r]));
+  const afterRuleIds = new Set(after.rules.map((r) => r.id));
+  const addedRuleIds: string[] = [];
+  const updatedRuleIds: string[] = [];
+  const removedRuleIds: string[] = [];
+
+  for (const r of after.rules) {
+    const prev = beforeRules.get(r.id);
+    if (!prev) {
+      addedRuleIds.push(r.id);
+    } else if (
+      prev.statement !== r.statement ||
+      prev.condition !== r.condition ||
+      prev.updatedAt !== r.updatedAt
+    ) {
+      updatedRuleIds.push(r.id);
+    }
+  }
+  for (const r of before.rules) {
+    if (!afterRuleIds.has(r.id)) {
+      removedRuleIds.push(r.id);
+    }
+  }
+
+  const beforeGaps = new Map(before.gaps.map((g) => [g.id, g]));
+  let resolvedGapCount = 0;
+  let addedGapCount = 0;
+  for (const g of after.gaps) {
+    const prev = beforeGaps.get(g.id);
+    if (!prev) {
+      if (!g.resolved) addedGapCount += 1;
+    } else if (!prev.resolved && g.resolved) {
+      resolvedGapCount += 1;
+    }
+  }
+
+  return {
+    addedConceptIds,
+    updatedConceptIds,
+    addedRuleIds,
+    updatedRuleIds,
+    removedRuleIds,
+    resolvedGapCount,
+    addedGapCount,
+  };
+}
+
+export function updateConceptInBrain(
+  brain: ApprenticeBrain,
+  conceptId: string,
+  patch: {
+    label?: string;
+    understanding?: string;
+    status?: NodeStatus;
+    confidence?: number;
+  },
+  now = Date.now()
+): ApprenticeBrain {
+  let changed = false;
+  const concepts = brain.concepts.map((c) => {
+    if (c.id !== conceptId) return c;
+    changed = true;
+    const nextStatus = patch.status ?? c.status;
+    let nextConfidence = patch.confidence ?? c.confidence;
+    if (patch.confidence === undefined && patch.status !== undefined) {
+      if (nextStatus === 'solid') nextConfidence = Math.max(c.confidence, 0.85);
+      else if (nextStatus === 'flawed') nextConfidence = Math.min(c.confidence, 0.35);
+    }
+    return {
+      ...c,
+      label: patch.label !== undefined ? patch.label.trim() || c.label : c.label,
+      understanding:
+        patch.understanding !== undefined
+          ? patch.understanding.trim() || c.understanding
+          : c.understanding,
+      status: nextStatus,
+      confidence: Math.max(0, Math.min(1, nextConfidence)),
+      updatedAt: now,
+    };
+  });
+  if (!changed) return brain;
+  const nextBrain: ApprenticeBrain = {
+    ...brain,
+    concepts,
+    version: brain.version + 1,
+  };
+  return {
+    ...nextBrain,
+    masteryScore: computeGraphMasteryScore(nextBrain),
+  };
+}
+
+export function deleteConceptFromBrain(
+  brain: ApprenticeBrain,
+  conceptId: string
+): ApprenticeBrain {
+  if (!brain.concepts.some((c) => c.id === conceptId)) return brain;
+  const concepts = brain.concepts.filter((c) => c.id !== conceptId);
+  const rules = brain.rules.map((r) => ({
+    ...r,
+    relatedConceptIds: r.relatedConceptIds.filter((id) => id !== conceptId),
+  }));
+  const gaps = brain.gaps.map((g) => ({
+    ...g,
+    relatedConceptIds: g.relatedConceptIds.filter((id) => id !== conceptId),
+  }));
+  const nextBrain: ApprenticeBrain = {
+    ...brain,
+    concepts,
+    rules,
+    gaps,
+    version: brain.version + 1,
+  };
+  return {
+    ...nextBrain,
+    masteryScore: computeGraphMasteryScore(nextBrain),
+  };
+}
+
+export function updateRuleInBrain(
+  brain: ApprenticeBrain,
+  ruleId: string,
+  patch: {
+    statement?: string;
+    condition?: string;
+  },
+  now = Date.now()
+): ApprenticeBrain {
+  let changed = false;
+  const rules = brain.rules.map((r) => {
+    if (r.id !== ruleId) return r;
+    changed = true;
+    return {
+      ...r,
+      statement:
+        patch.statement !== undefined ? patch.statement.trim() || r.statement : r.statement,
+      condition:
+        patch.condition !== undefined ? patch.condition.trim() || '未说明适用边界' : r.condition,
+      updatedAt: now,
+    };
+  });
+  if (!changed) return brain;
+  const nextBrain: ApprenticeBrain = {
+    ...brain,
+    rules,
+    version: brain.version + 1,
+  };
+  return {
+    ...nextBrain,
+    masteryScore: computeGraphMasteryScore(nextBrain),
+  };
+}
+
+export function deleteRuleFromBrain(
+  brain: ApprenticeBrain,
+  ruleId: string
+): ApprenticeBrain {
+  if (!brain.rules.some((r) => r.id === ruleId)) return brain;
+  const nextBrain: ApprenticeBrain = {
+    ...brain,
+    rules: brain.rules.filter((r) => r.id !== ruleId),
+    version: brain.version + 1,
+  };
+  return {
+    ...nextBrain,
+    masteryScore: computeGraphMasteryScore(nextBrain),
   };
 }
 

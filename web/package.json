@@ -1,6 +1,6 @@
 {
   "name": "electronic-apprentice-web",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "type": "module",
   "private": true,
   "scripts": {

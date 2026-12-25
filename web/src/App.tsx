@@ -3,6 +3,7 @@ import {
   ArrowUp,
   BookOpen,
   Brain,
+  ChevronDown,
   ClipboardCheck,
   Download,
   FileOutput,
@@ -17,9 +18,11 @@ import {
   Minimize2,
   Network,
   PanelLeft,
+  Pencil,
   Pin,
   RotateCcw,
   ScanText,
+  Search,
   Settings,
   SquarePen,
   Trash2,
@@ -54,6 +57,7 @@ import { NewSessionModal } from './components/Modals/NewSessionModal.js';
 import { ResetBrainModal } from './components/Modals/ResetBrainModal.js';
 import { SettingsModal } from './components/Modals/SettingsModal.js';
 import { ReaderWorkspace } from './components/ReaderWorkspace/ReaderWorkspace.js';
+import { QuickSearchModal } from './components/Search/QuickSearchModal.js';
 import { StudioModal } from './components/Studio/StudioModal.js';
 import { SyncRelayModal } from './components/Sync/SyncRelayModal.js';
 import {
@@ -152,6 +156,9 @@ export default function App() {
     setDraftTeachingText,
     clearError,
     sendHomeMessage,
+    stopHomeMessage,
+    regenerateHomeMessage,
+    editAndResendHomeMessage,
     selectHomeConversation,
     startNewHomeConversation,
     togglePinHomeConversation,
@@ -185,6 +192,7 @@ export default function App() {
     deleteCapture,
     gradeReviewCard,
     dismissReviewCard,
+    addReviewCardFromChat,
     launchApprenticeFromDocument,
     selectSession,
     createSessionFromPreset,
@@ -194,8 +202,16 @@ export default function App() {
     extractOutlinesForSession,
     removeDocument,
     deleteSession,
+    togglePinSession,
+    renameSession,
+    setSessionCourse,
+    updateBrainConcept,
+    deleteBrainConcept,
+    updateBrainRule,
+    deleteBrainRule,
     resetSessionsByIds,
     sendTeaching,
+    stopTeaching,
     runExam,
     generateExamQuestionFromBrain,
     addCustomQuestion,
@@ -204,6 +220,7 @@ export default function App() {
     clearHighlightedMessage,
     focusGraphNode,
     updateSettings,
+    switchApiProfile,
     testConnection,
     exportActiveSessionJson,
     importSessionJson,
@@ -236,6 +253,11 @@ export default function App() {
   const suppressDockClickRef = useRef(false);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [studioModalOpen, setStudioModalOpen] = useState(false);
+  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
+  const [renamingSessionTitle, setRenamingSessionTitle] = useState('');
+  const [sessionCourseMenuOpen, setSessionCourseMenuOpen] = useState(false);
+  const sessionCourseMenuRef = useRef<HTMLDivElement | null>(null);
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const syncClientRef = useRef<P2PCodeSyncClient | null>(null);
   if (!syncClientRef.current) {
@@ -344,6 +366,36 @@ export default function App() {
   }, [lang, t.appTitle]);
 
   useEffect(() => {
+    const theme = settings.theme ?? 'light';
+    const mql =
+      typeof window !== 'undefined' && window.matchMedia
+        ? window.matchMedia('(prefers-color-scheme: dark)')
+        : null;
+
+    const applyTheme = () => {
+      const isDark = theme === 'dark' || (theme === 'system' && Boolean(mql?.matches));
+      document.documentElement.classList.toggle('dark', isDark);
+      document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+      const metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (metaTheme) {
+        metaTheme.setAttribute('content', isDark ? '#171513' : '#faf6f2');
+      }
+      try {
+        window.localStorage.setItem('gf_theme', theme);
+      } catch {
+        // ignore storage errors
+      }
+    };
+
+    applyTheme();
+    if (theme === 'system' && mql) {
+      mql.addEventListener('change', applyTheme);
+      return () => mql.removeEventListener('change', applyTheme);
+    }
+    return undefined;
+  }, [settings.theme]);
+
+  useEffect(() => {
     void init();
   }, [init]);
 
@@ -422,6 +474,38 @@ export default function App() {
     window.addEventListener('resize', handleWindowResize);
     return () => window.removeEventListener('resize', handleWindowResize);
   }, []);
+
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setQuickSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, []);
+
+  useEffect(() => {
+    if (!sessionCourseMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        sessionCourseMenuRef.current &&
+        !sessionCourseMenuRef.current.contains(e.target as Node)
+      ) {
+        setSessionCourseMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSessionCourseMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [sessionCourseMenuOpen]);
 
   // Track mobile soft keyboard height & freeze bottom dock Y anchor so dock stays visible behind keyboard
   useEffect(() => {
@@ -1005,8 +1089,18 @@ export default function App() {
           )}
         </div>
 
-        {/* Bottom desktop controls + Studio + Sync + settings */}
+        {/* Bottom desktop controls + Search + Studio + Sync + settings */}
         <div className="flex flex-col items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setQuickSearchOpen(true)}
+            title={`${t.quickSearchTitle} (Ctrl+K)`}
+            aria-label={t.quickSearchTitle}
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-[#6e6760] transition-all duration-200 hover:bg-[#e8e1da] hover:text-[#1c1917] active:scale-95 cursor-pointer"
+          >
+            <Search className="h-[17px] w-[17px]" strokeWidth={1.75} />
+          </button>
+
           <button
             type="button"
             onClick={() => setStudioModalOpen(true)}
@@ -1234,7 +1328,28 @@ export default function App() {
                       ? streamingHomeReplyByConv[activeHomeConversationId] ?? ''
                       : ''
                   }
+                  apiProfiles={settings.apiProfiles}
+                  activeApiProfileId={settings.activeApiProfileId}
+                  isLiveMode={settings.mode === 'live'}
+                  onSwitchApiProfile={switchApiProfile}
                   onSend={sendHomeMessage}
+                  onStop={() => stopHomeMessage()}
+                  onRegenerate={(opts) => regenerateHomeMessage(undefined, opts)}
+                  onEditResend={editAndResendHomeMessage}
+                  onSaveMessageAsNote={async ({ courseId, title, content }) => {
+                    await addQuickNoteCapture({
+                      courseId,
+                      title,
+                      extractedMarkdown: content,
+                    });
+                  }}
+                  onSaveMessageAsReview={async ({ courseId, frontPrompt, backReference }) => {
+                    await addReviewCardFromChat({
+                      courseId,
+                      frontPrompt,
+                      backReference,
+                    });
+                  }}
                   onClearMessages={clearHomeMessages}
                   onTriggerAction={(action) => {
                     if (action.target === 'capture' && action.captureId) {
@@ -1438,49 +1553,130 @@ export default function App() {
                       {t.sidebarEmpty}
                     </div>
                   ) : (
-                    sessions.map((s) => {
-                      const active = s.id === activeSession?.id;
-                      const isFreeTalk = (s.brain.sessionMode ?? s.mode) === 'freetalk';
-                      return (
-                        <div
-                          key={s.id}
-                          onClick={() => {
-                            selectSession(s.id);
-                            if (isMobileViewport) setSidebarOpen(false);
-                          }}
-                          className={`group flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left transition-all duration-200 cursor-pointer ${
-                            active
-                              ? 'bg-white text-[#1c1917] copilot-card-shadow'
-                              : 'text-[#57534e] hover:bg-[#efeae4]'
-                          }`}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span className="truncate text-xs font-medium">{s.title}</span>
-                              {isFreeTalk && (
-                                <span className="shrink-0 rounded bg-[#ece6df] px-1 py-0.5 text-[9px] font-medium text-[#6e6760]">
-                                  {t.freeTalkBadge}
-                                </span>
-                              )}
-                            </div>
-                            <div className="mt-0.5 font-mono text-[10px] text-[#9b938b]">
-                              {t.sidebarStats(s.brain.concepts.length, s.brain.masteryScore)}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void deleteSession(s.id);
+                    [...sessions]
+                      .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
+                      .map((s) => {
+                        const active = s.id === activeSession?.id;
+                        const isFreeTalk = (s.brain.sessionMode ?? s.mode) === 'freetalk';
+                        const linkedCourse = s.courseId
+                          ? courses.find((c) => c.id === s.courseId)
+                          : undefined;
+                        const isRenaming = renamingSessionId === s.id;
+                        return (
+                          <div
+                            key={s.id}
+                            onClick={() => {
+                              if (isRenaming) return;
+                              selectSession(s.id);
+                              if (isMobileViewport) setSidebarOpen(false);
                             }}
-                            title={t.deleteTopic}
-                            className="rounded p-1 text-[#9b938b] opacity-0 transition-opacity duration-150 group-hover:opacity-100 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                            className={`group flex items-center justify-between gap-1.5 rounded-xl px-3 py-2.5 text-left transition-all duration-200 cursor-pointer ${
+                              active
+                                ? 'bg-white text-[#1c1917] copilot-card-shadow'
+                                : 'text-[#57534e] hover:bg-[#efeae4]'
+                            }`}
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      );
-                    })
+                            <div className="min-w-0 flex-1">
+                              {isRenaming ? (
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={renamingSessionTitle}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => setRenamingSessionTitle(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      const next = renamingSessionTitle.trim();
+                                      setRenamingSessionId(null);
+                                      if (next) void renameSession(s.id, next);
+                                    } else if (e.key === 'Escape') {
+                                      e.preventDefault();
+                                      setRenamingSessionId(null);
+                                    }
+                                  }}
+                                  onBlur={() => {
+                                    const next = renamingSessionTitle.trim();
+                                    setRenamingSessionId(null);
+                                    if (next && next !== s.title) void renameSession(s.id, next);
+                                  }}
+                                  className="w-full rounded-md border border-[#1c1917] bg-[#faf6f2] px-1.5 py-0.5 text-xs font-medium text-[#1c1917] focus:outline-none"
+                                />
+                              ) : (
+                                <div className="flex items-center gap-1.5">
+                                  {s.pinned && (
+                                    <Pin className="h-2.5 w-2.5 shrink-0 text-amber-600" />
+                                  )}
+                                  <span className="truncate text-xs font-medium">{s.title}</span>
+                                  {isFreeTalk && (
+                                    <span className="shrink-0 rounded bg-[#ece6df] px-1 py-0.5 text-[9px] font-medium text-[#6e6760]">
+                                      {t.freeTalkBadge}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                              <div className="mt-0.5 flex items-center gap-1.5 truncate font-mono text-[10px] text-[#9b938b]">
+                                {linkedCourse && (
+                                  <span className="inline-flex shrink-0 items-center gap-1">
+                                    <span
+                                      className="h-1.5 w-1.5 rounded-full"
+                                      style={{ backgroundColor: linkedCourse.accentColor }}
+                                    />
+                                    <span className="max-w-[68px] truncate font-sans">
+                                      {linkedCourse.name.split('·')[0].trim()}
+                                    </span>
+                                  </span>
+                                )}
+                                <span className="truncate">
+                                  {t.sidebarStats(s.brain.concepts.length, s.brain.masteryScore)}
+                                </span>
+                              </div>
+                            </div>
+                            {!isRenaming && (
+                              <div className="flex shrink-0 items-center gap-0.5 opacity-70 sm:opacity-0 transition-opacity duration-150 sm:group-hover:opacity-100">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void togglePinSession(s.id);
+                                  }}
+                                  title={s.pinned ? t.sessionUnpin : t.sessionPin}
+                                  className={`rounded p-1 cursor-pointer ${
+                                    s.pinned
+                                      ? 'text-amber-600 hover:bg-amber-50'
+                                      : 'text-[#9b938b] hover:bg-[#e8e1da] hover:text-[#1c1917]'
+                                  }`}
+                                >
+                                  <Pin className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setRenamingSessionId(s.id);
+                                    setRenamingSessionTitle(s.title);
+                                  }}
+                                  title={t.sessionRename}
+                                  className="rounded p-1 text-[#9b938b] hover:bg-[#e8e1da] hover:text-[#1c1917] cursor-pointer"
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void deleteSession(s.id);
+                                  }}
+                                  title={t.deleteTopic}
+                                  className="rounded p-1 text-[#9b938b] hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
                   )}
                 </div>
               </div>
@@ -1490,15 +1686,129 @@ export default function App() {
             <div className="flex min-w-0 flex-1 flex-col">
               {activeSession && (
                 <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-5 pt-3.5 pb-2">
-                  <button
-                    type="button"
-                    onClick={() => setSidebarOpen((v) => !v)}
-                    className="truncate text-xl font-semibold tracking-tight text-[#1c1917] transition-opacity hover:opacity-75 sm:text-2xl cursor-pointer"
-                  >
-                    {activeSession.title}
-                  </button>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    {renamingSessionId === activeSession.id ? (
+                      <input
+                        type="text"
+                        autoFocus
+                        value={renamingSessionTitle}
+                        onChange={(e) => setRenamingSessionTitle(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            const next = renamingSessionTitle.trim();
+                            setRenamingSessionId(null);
+                            if (next) void renameSession(activeSession.id, next);
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setRenamingSessionId(null);
+                          }
+                        }}
+                        onBlur={() => {
+                          const next = renamingSessionTitle.trim();
+                          setRenamingSessionId(null);
+                          if (next && next !== activeSession.title) {
+                            void renameSession(activeSession.id, next);
+                          }
+                        }}
+                        className="min-w-[140px] max-w-[320px] rounded-xl border border-[#1c1917] bg-white px-2.5 py-1 text-lg font-semibold text-[#1c1917] focus:outline-none sm:text-xl"
+                      />
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setSidebarOpen((v) => !v)}
+                          className="truncate text-xl font-semibold tracking-tight text-[#1c1917] transition-opacity hover:opacity-75 sm:text-2xl cursor-pointer"
+                        >
+                          {activeSession.title}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRenamingSessionId(activeSession.id);
+                            setRenamingSessionTitle(activeSession.title);
+                          }}
+                          title={t.sessionRename}
+                          className="shrink-0 rounded-lg p-1 text-[#9b938b] transition-colors hover:bg-[#efeae4] hover:text-[#1c1917] cursor-pointer"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      </>
+                    )}
+                  </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {courses.length > 0 && (() => {
+                      const linkedCourse = activeSession.courseId
+                        ? courses.find((c) => c.id === activeSession.courseId)
+                        : undefined;
+                      return (
+                        <div ref={sessionCourseMenuRef} className="relative">
+                          <button
+                            type="button"
+                            onClick={() => setSessionCourseMenuOpen((v) => !v)}
+                            title={t.sessionCourseLinkTitle}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[#e7e0d9] bg-white px-2.5 py-1 text-[11px] font-medium text-[#57534e] copilot-card-shadow transition-colors hover:border-[#1c1917] hover:text-[#1c1917] cursor-pointer"
+                          >
+                            {linkedCourse ? (
+                              <>
+                                <span
+                                  className="h-2 w-2 shrink-0 rounded-full"
+                                  style={{ backgroundColor: linkedCourse.accentColor }}
+                                />
+                                <span className="max-w-[110px] truncate">
+                                  {linkedCourse.name.split('·')[0].trim()}
+                                </span>
+                              </>
+                            ) : (
+                              <span>{t.sessionCourseUnlinked}</span>
+                            )}
+                            <ChevronDown className="h-3 w-3 opacity-65" />
+                          </button>
+
+                          {sessionCourseMenuOpen && (
+                            <div className="animate-ea-fade-up absolute right-0 top-full z-30 mt-1.5 min-w-[180px] overflow-hidden rounded-xl border border-[#e7e0d9] bg-white py-1 shadow-lg">
+                              {courses.map((course) => {
+                                const selected = activeSession.courseId === course.id;
+                                return (
+                                  <button
+                                    key={course.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setSessionCourseMenuOpen(false);
+                                      void setSessionCourse(activeSession.id, course.id);
+                                    }}
+                                    className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                                      selected
+                                        ? 'bg-[#f5f0eb] font-medium text-[#1c1917]'
+                                        : 'text-[#57534e] hover:bg-[#faf6f2] hover:text-[#1c1917]'
+                                    }`}
+                                  >
+                                    <span
+                                      className="h-2 w-2 shrink-0 rounded-full"
+                                      style={{ backgroundColor: course.accentColor }}
+                                    />
+                                    <span className="truncate">{course.name}</span>
+                                  </button>
+                                );
+                              })}
+                              {activeSession.courseId && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSessionCourseMenuOpen(false);
+                                    void setSessionCourse(activeSession.id, undefined);
+                                  }}
+                                  className="mt-0.5 flex w-full items-center border-t border-[#f0eae4] px-3 py-1.5 text-left text-[11px] text-[#78716c] hover:bg-[#faf6f2] hover:text-[#1c1917] cursor-pointer"
+                                >
+                                  {t.sessionCourseUnlink}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                     {activeSession.linkedDocumentId && (
                       <button
                         type="button"
@@ -1657,6 +1967,8 @@ export default function App() {
                       }
                       messages={activeSession.brain.messages}
                       gaps={activeSession.brain.gaps}
+                      concepts={activeSession.brain.concepts}
+                      rules={activeSession.brain.rules}
                       draftText={draftTeachingText}
                       isTeaching={isTeaching}
                       streamingReply={streamingTeachingReply}
@@ -1666,7 +1978,13 @@ export default function App() {
                       ttsVoiceURI={settings.ttsVoiceURI}
                       ttsRate={settings.ttsRate}
                       onDraftChange={setDraftTeachingText}
-                      onSend={(text) => void sendTeaching(text)}
+                      onSend={(text, images) => void sendTeaching(text, images)}
+                      onStop={stopTeaching}
+                      onInspectBrainNode={(nodeId) => {
+                        setBrainPanelOpen(true);
+                        setUserToggledBrain(true);
+                        if (nodeId) focusGraphNode(nodeId);
+                      }}
                       onAttachDocuments={async (drafts) => {
                         await attachDocumentsToSession(activeSession.id, drafts);
                         const warnings = drafts
@@ -1820,6 +2138,14 @@ export default function App() {
                       }}
                       onExtractOutlines={() => void extractOutlinesForSession(activeSession.id)}
                       onFocusNode={(nodeId) => focusGraphNode(nodeId)}
+                      onUpdateConcept={(cid, patch) =>
+                        void updateBrainConcept(activeSession.id, cid, patch)
+                      }
+                      onDeleteConcept={(cid) => void deleteBrainConcept(activeSession.id, cid)}
+                      onUpdateRule={(rid, patch) =>
+                        void updateBrainRule(activeSession.id, rid, patch)
+                      }
+                      onDeleteRule={(rid) => void deleteBrainRule(activeSession.id, rid)}
                     />
                   </>
                 )}
@@ -1994,7 +2320,7 @@ export default function App() {
                       setActiveView(slot.id);
                     }}
                     className={`relative z-10 mx-auto flex h-10 w-16 items-center justify-center rounded-full transition-colors duration-200 active:scale-95 cursor-pointer ${
-                      slot.active ? 'text-white' : 'text-[#6e6760] hover:text-[#1c1917]'
+                      slot.active ? 'text-white gf-pill-active' : 'text-[#6e6760] hover:text-[#1c1917]'
                     }`}
                   >
                     <Icon
@@ -2106,6 +2432,23 @@ export default function App() {
         sessions={sessions}
         onClose={() => setStudioModalOpen(false)}
         onSaveArtifact={saveStudioArtifact}
+      />
+
+      <QuickSearchModal
+        open={quickSearchOpen}
+        courses={courses}
+        documents={documents}
+        annotations={annotations}
+        captures={captures}
+        sessions={sessions}
+        conversations={homeConversations}
+        activeCourseId={activeCourseId}
+        onClose={() => setQuickSearchOpen(false)}
+        onSelectCourse={selectCourse}
+        onOpenDocument={openDocumentInReader}
+        onOpenSession={selectSession}
+        onOpenCapture={(captureId) => openCaptureInspector(captureId)}
+        onOpenConversation={selectHomeConversation}
       />
     </div>
   );

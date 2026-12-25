@@ -366,6 +366,76 @@ export interface Translations {
   studioExportMd: string;
   studioPrintPdf: string;
   studioRegenerate: string;
+  // Multi-API Profiles
+  settingsProfilesLabel: string;
+  settingsProfileName: string;
+  settingsProfileNamePlaceholder: string;
+  settingsProfileAdd: string;
+  settingsProfileDelete: string;
+  settingsProfileDefaultName: string;
+  settingsProfileNewName: (n: number) => string;
+  homeSwitchProfileTitle: string;
+  // Chat Controls
+  chatStop: string;
+  chatCopy: string;
+  chatCopied: string;
+  chatRegenerate: string;
+  // Global Quick Search (Ctrl+K)
+  quickSearchTitle: string;
+  quickSearchPlaceholder: string;
+  quickSearchRecent: string;
+  quickSearchEmpty: string;
+  quickSearchFilterAll: string;
+  quickSearchFilterDocs: string;
+  quickSearchFilterNotes: string;
+  quickSearchFilterStudent: string;
+  quickSearchFilterChats: string;
+  quickSearchTypeCourse: string;
+  quickSearchTypeDoc: string;
+  quickSearchTypeAnnotation: string;
+  quickSearchTypeCapture: string;
+  quickSearchTypeConcept: string;
+  quickSearchTypeRule: string;
+  quickSearchTypeSession: string;
+  quickSearchTypeChat: string;
+  // Theme & Chat Edit / Save
+  settingsThemeLabel: string;
+  settingsThemeLight: string;
+  settingsThemeDark: string;
+  settingsThemeSystem: string;
+  chatEdit: string;
+  chatEditSave: string;
+  chatEditCancel: string;
+  chatSaveNote: string;
+  chatSaveReview: string;
+  chatSavedNoteToast: (courseName: string) => string;
+  chatSavedReviewToast: (courseName: string) => string;
+  chatPickCourse: string;
+  // XiaoWu Upgrades: Brain Diff, Direct Node Edit, Multimodal Teaching, Session Management
+  brainDiffAddedConcept: (n: number) => string;
+  brainDiffUpdatedConcept: (n: number) => string;
+  brainDiffAddedRule: (n: number) => string;
+  brainDiffUpdatedRule: (n: number) => string;
+  brainDiffRemovedRule: (n: number) => string;
+  brainDiffResolvedGap: (n: number) => string;
+  brainEditNodeTitle: string;
+  brainEditRuleTitle: string;
+  brainEditLabel: string;
+  brainEditUnderstanding: string;
+  brainEditStatus: string;
+  brainEditStatement: string;
+  brainEditCondition: string;
+  brainEditSave: string;
+  brainDeleteNode: string;
+  chatAttachImageTitle: string;
+  chatImageFallbackText: string;
+  chatDropImageOverlay: (name: string) => string;
+  sessionPin: string;
+  sessionUnpin: string;
+  sessionRename: string;
+  sessionCourseUnlinked: string;
+  sessionCourseLinkTitle: string;
+  sessionCourseUnlink: string;
 }
 
 const zh: Translations = {
@@ -746,6 +816,71 @@ const zh: Translations = {
   studioExportMd: '导出 MD',
   studioPrintPdf: '打印 / PDF',
   studioRegenerate: '重新生成',
+  settingsProfilesLabel: 'API 配置',
+  settingsProfileName: '配置名称',
+  settingsProfileNamePlaceholder: '例如：常用主模型',
+  settingsProfileAdd: '新建',
+  settingsProfileDelete: '删除配置',
+  settingsProfileDefaultName: '默认配置',
+  settingsProfileNewName: (n) => `配置 ${n}`,
+  homeSwitchProfileTitle: '切换 API 配置',
+  chatStop: '停止生成',
+  chatCopy: '复制',
+  chatCopied: '已复制',
+  chatRegenerate: '重新生成',
+  quickSearchTitle: '全局搜索',
+  quickSearchPlaceholder: '搜索课程、资料、批注、板书、小悟与对话…',
+  quickSearchRecent: '最近访问',
+  quickSearchEmpty: '未找到匹配内容',
+  quickSearchFilterAll: '全部',
+  quickSearchFilterDocs: '资料',
+  quickSearchFilterNotes: '批注与板书',
+  quickSearchFilterStudent: '小悟',
+  quickSearchFilterChats: '对话',
+  quickSearchTypeCourse: '课程',
+  quickSearchTypeDoc: '资料',
+  quickSearchTypeAnnotation: '批注',
+  quickSearchTypeCapture: '板书',
+  quickSearchTypeConcept: '概念',
+  quickSearchTypeRule: '规则',
+  quickSearchTypeSession: '小悟',
+  quickSearchTypeChat: '对话',
+  settingsThemeLabel: '外观',
+  settingsThemeLight: '浅色',
+  settingsThemeDark: '深色',
+  settingsThemeSystem: '跟随系统',
+  chatEdit: '编辑',
+  chatEditSave: '重新发送',
+  chatEditCancel: '取消',
+  chatSaveNote: '存为笔记',
+  chatSaveReview: '建复习卡',
+  chatSavedNoteToast: (courseName) => `已存至「${courseName}」`,
+  chatSavedReviewToast: (courseName) => `已加入「${courseName}」复习队列`,
+  chatPickCourse: '选择课程',
+  brainDiffAddedConcept: (n) => `+${n} 概念`,
+  brainDiffUpdatedConcept: (n) => `更新 ${n} 概念`,
+  brainDiffAddedRule: (n) => `+${n} 规则`,
+  brainDiffUpdatedRule: (n) => `更新 ${n} 规则`,
+  brainDiffRemovedRule: (n) => `纠偏 -${n} 规则`,
+  brainDiffResolvedGap: (n) => `解开 ${n} 盲区`,
+  brainEditNodeTitle: '编辑节点',
+  brainEditRuleTitle: '编辑规则',
+  brainEditLabel: '概念名称',
+  brainEditUnderstanding: '当前理解',
+  brainEditStatus: '掌握状态',
+  brainEditStatement: '规则陈述',
+  brainEditCondition: '适用边界',
+  brainEditSave: '保存',
+  brainDeleteNode: '删除',
+  chatAttachImageTitle: '附带图片讲给小悟听',
+  chatImageFallbackText: '（附带讲解图片）',
+  chatDropImageOverlay: (name) => `松开将图片发给${name}，或将文档设为考官底稿`,
+  sessionPin: '置顶课题',
+  sessionUnpin: '取消置顶',
+  sessionRename: '重命名',
+  sessionCourseUnlinked: '未关联课程',
+  sessionCourseLinkTitle: '关联课程',
+  sessionCourseUnlink: '取消关联',
 };
 
 const en: Translations = {
@@ -1126,6 +1261,71 @@ const en: Translations = {
   studioExportMd: 'Export MD',
   studioPrintPdf: 'Print / PDF',
   studioRegenerate: 'Refresh',
+  settingsProfilesLabel: 'API Profiles',
+  settingsProfileName: 'Profile Name',
+  settingsProfileNamePlaceholder: 'e.g. Primary API',
+  settingsProfileAdd: 'New',
+  settingsProfileDelete: 'Delete profile',
+  settingsProfileDefaultName: 'Default',
+  settingsProfileNewName: (n) => `Profile ${n}`,
+  homeSwitchProfileTitle: 'Switch API Profile',
+  chatStop: 'Stop',
+  chatCopy: 'Copy',
+  chatCopied: 'Copied',
+  chatRegenerate: 'Regenerate',
+  quickSearchTitle: 'Quick Search',
+  quickSearchPlaceholder: 'Search courses, files, notes, AI Student, chats…',
+  quickSearchRecent: 'Recent',
+  quickSearchEmpty: 'No matching results',
+  quickSearchFilterAll: 'All',
+  quickSearchFilterDocs: 'Files',
+  quickSearchFilterNotes: 'Notes',
+  quickSearchFilterStudent: 'Student',
+  quickSearchFilterChats: 'Chats',
+  quickSearchTypeCourse: 'Course',
+  quickSearchTypeDoc: 'File',
+  quickSearchTypeAnnotation: 'Note',
+  quickSearchTypeCapture: 'Board',
+  quickSearchTypeConcept: 'Concept',
+  quickSearchTypeRule: 'Rule',
+  quickSearchTypeSession: 'Student',
+  quickSearchTypeChat: 'Chat',
+  settingsThemeLabel: 'Appearance',
+  settingsThemeLight: 'Light',
+  settingsThemeDark: 'Dark',
+  settingsThemeSystem: 'System',
+  chatEdit: 'Edit',
+  chatEditSave: 'Send',
+  chatEditCancel: 'Cancel',
+  chatSaveNote: 'Save to Note',
+  chatSaveReview: 'Add Review Card',
+  chatSavedNoteToast: (courseName) => `Saved to ${courseName}`,
+  chatSavedReviewToast: (courseName) => `Added card to ${courseName}`,
+  chatPickCourse: 'Select course',
+  brainDiffAddedConcept: (n) => `+${n} concept${n > 1 ? 's' : ''}`,
+  brainDiffUpdatedConcept: (n) => `~${n} concept${n > 1 ? 's' : ''}`,
+  brainDiffAddedRule: (n) => `+${n} rule${n > 1 ? 's' : ''}`,
+  brainDiffUpdatedRule: (n) => `~${n} rule${n > 1 ? 's' : ''}`,
+  brainDiffRemovedRule: (n) => `-${n} rule${n > 1 ? 's' : ''}`,
+  brainDiffResolvedGap: (n) => `Resolved ${n} gap${n > 1 ? 's' : ''}`,
+  brainEditNodeTitle: 'Edit Node',
+  brainEditRuleTitle: 'Edit Rule',
+  brainEditLabel: 'Concept',
+  brainEditUnderstanding: 'Understanding',
+  brainEditStatus: 'Status',
+  brainEditStatement: 'Rule Statement',
+  brainEditCondition: 'Boundary Condition',
+  brainEditSave: 'Save',
+  brainDeleteNode: 'Delete',
+  chatAttachImageTitle: 'Attach image to teach',
+  chatImageFallbackText: '(Attached image)',
+  chatDropImageOverlay: (name) => `Drop images for ${name}, or docs as examiner ref`,
+  sessionPin: 'Pin topic',
+  sessionUnpin: 'Unpin topic',
+  sessionRename: 'Rename',
+  sessionCourseUnlinked: 'No course',
+  sessionCourseLinkTitle: 'Link course',
+  sessionCourseUnlink: 'Unlink course',
 };
 
 const DICTIONARIES: Record<AppLanguage, Translations> = { zh, en };

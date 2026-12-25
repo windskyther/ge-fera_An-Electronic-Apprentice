@@ -1,6 +1,6 @@
 {
   "name": "electronic-apprentice",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Reverse the role — raise an AI student who only knows the knowledge you have taught them.",
   "type": "module",
   "private": true,

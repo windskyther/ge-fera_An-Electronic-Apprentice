@@ -303,7 +303,7 @@ export class StudyRouterEngine {
 
   async route(
     ctx: HomeRouteContext,
-    options?: { onReplyStream?: (partialReply: string) => void }
+    options?: { onReplyStream?: (partialReply: string) => void; signal?: AbortSignal }
   ): Promise<HomeRouteDecision> {
     const messages = buildHomeRouterMessages(ctx);
     return this.llm.completeJson(messages, HomeRouteDecisionSchema, {
@@ -311,6 +311,7 @@ export class StudyRouterEngine {
       streamField: options?.onReplyStream ? 'reply' : undefined,
       onStreamText: options?.onReplyStream,
       webSearch: ctx.webSearch,
+      signal: options?.signal,
     });
   }
 }

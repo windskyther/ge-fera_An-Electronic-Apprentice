@@ -1,9 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
+  Check,
   ClipboardCheck,
+  Copy,
   CornerDownRight,
   FileText,
+  ImagePlus,
   Loader2,
   Mic,
   Network,
@@ -17,9 +20,12 @@ import {
 } from 'lucide-react';
 import type {
   ApprenticeEmotion,
+  ConceptNode,
   KnowledgeGap,
+  LearnedRule,
   ParsedDocumentDraft,
   SessionMode,
+  TeachingImageAttachment,
   TeachingMessage,
 } from '@core/index.js';
 import {
@@ -27,6 +33,11 @@ import {
   parseUploadedFile,
 } from '../../core/documents/parser.js';
 import { useI18n } from '../../i18n/index.js';
+import {
+  ACCEPTED_IMAGE_EXTENSIONS,
+  compressImageToDataUrl,
+  isSupportedImageFile,
+} from '../../platform/image.js';
 import {
   isSpeechSynthesisSupported,
   speakText,
@@ -51,6 +62,8 @@ interface ChatPanelProps {
   readyForExam?: boolean;
   messages: TeachingMessage[];
   gaps: KnowledgeGap[];
+  concepts?: ConceptNode[];
+  rules?: LearnedRule[];
   draftText: string;
   isTeaching: boolean;
   streamingReply?: string;
@@ -60,8 +73,10 @@ interface ChatPanelProps {
   ttsVoiceURI?: string;
   ttsRate?: number;
   onDraftChange: (text: string) => void;
-  onSend: (text: string) => void;
+  onSend: (text: string, images?: TeachingImageAttachment[]) => void;
+  onStop?: () => void;
   onAttachDocuments?: (drafts: ParsedDocumentDraft[]) => Promise<void>;
+  onInspectBrainNode?: (nodeId?: string) => void;
   onClearHighlight: () => void;
   onGoToExam: () => void;
   onOpenNewModal: () => void;
@@ -77,6 +92,8 @@ export function ChatPanel({
   readyForExam = false,
   messages,
   gaps,
+  concepts = [],
+  rules = [],
   draftText,
   isTeaching,
   streamingReply = '',
@@ -87,7 +104,9 @@ export function ChatPanel({
   ttsRate,
   onDraftChange,
   onSend,
+  onStop,
   onAttachDocuments,
+  onInspectBrainNode,
   onClearHighlight,
   onGoToExam,
   onOpenNewModal,
@@ -98,13 +117,21 @@ export function ChatPanel({
   const msgRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const docFileInputRef = useRef<HTMLInputElement | null>(null);
+  const imageFileInputRef = useRef<HTMLInputElement | null>(null);
   const prevSessionRef = useRef<string | null>(null);
   const prevMsgCountRef = useRef<number>(messages.length);
   const [isParsingDoc, setIsParsingDoc] = useState(false);
+  const [isCompressingImg, setIsCompressingImg] = useState(false);
+  const [stagedImages, setStagedImages] = useState<
+    Array<{ id: string; fileName: string; dataUrl: string }>
+  >([]);
+  const [zoomedImage, setZoomedImage] = useState<string | null>(null);
   const [docError, setDocError] = useState<string | null>(null);
   const [isDraggingDoc, setIsDraggingDoc] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [ttsEnabled, setTtsEnabled] = useState(false);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const voiceCtrlRef = useRef<VoiceDictationController | null>(null);
   const draftRef = useRef(draftText);
   const lastSpokenIdRef = useRef<string | null>(null);
@@ -114,6 +141,37 @@ export function ChatPanel({
   const activeComposerWrapRef = useRef<HTMLDivElement | null>(null);
   draftRef.current = draftText;
   const { lang, t } = useI18n();
+
+  const handleCopyMessage = async (msgId: string, content: string) => {
+    try {
+      await navigator.clipboard.writeText(content);
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = content;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        return;
+      }
+    }
+    setCopiedMsgId(msgId);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedMsgId((prev) => (prev === msgId ? null : prev));
+    }, 1600);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const isEmptyState = messages.length === 0 && !isTeaching;
 
@@ -219,6 +277,44 @@ export function ChatPanel({
     }
   };
 
+  useEffect(() => {
+    setStagedImages([]);
+    setDocError(null);
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (!zoomedImage) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setZoomedImage(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [zoomedImage]);
+
+  const handleStageImages = async (fileList: FileList | File[]) => {
+    const arr = Array.from(fileList).filter((f) => isSupportedImageFile(f));
+    if (arr.length === 0) return;
+    setIsCompressingImg(true);
+    setDocError(null);
+    const added: Array<{ id: string; fileName: string; dataUrl: string }> = [];
+    const errors: string[] = [];
+    for (const f of arr) {
+      try {
+        const dataUrl = await compressImageToDataUrl(f);
+        added.push({
+          id: `timg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          fileName: f.name || 'image.png',
+          dataUrl,
+        });
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : String(err));
+      }
+    }
+    if (added.length > 0) setStagedImages((prev) => [...prev, ...added]);
+    if (errors.length > 0) setDocError(errors.join('；'));
+    setIsCompressingImg(false);
+  };
+
   const handleSubmit = (e?: React.FormEvent) => {
     e?.preventDefault();
     if (isListening) {
@@ -226,8 +322,13 @@ export function ChatPanel({
       voiceCtrlRef.current = null;
       setIsListening(false);
     }
-    if (!draftText.trim() || isTeaching) return;
-    onSend(draftText);
+    if ((!draftText.trim() && stagedImages.length === 0) || isTeaching || isCompressingImg) return;
+    const imagesPayload: TeachingImageAttachment[] | undefined =
+      stagedImages.length > 0
+        ? stagedImages.map(({ fileName, dataUrl }) => ({ fileName, dataUrl }))
+        : undefined;
+    setStagedImages([]);
+    onSend(draftText, imagesPayload);
   };
 
   const handleQuickAnswer = (question: string) => {
@@ -242,16 +343,24 @@ export function ChatPanel({
   };
 
   const handleAttachFiles = async (fileList: FileList | File[]) => {
-    if (!onAttachDocuments) return;
     const files = Array.from(fileList);
     if (files.length === 0) return;
+
+    const imageFiles = files.filter((f) => isSupportedImageFile(f));
+    const docFiles = files.filter((f) => !isSupportedImageFile(f));
+
+    if (imageFiles.length > 0) {
+      await handleStageImages(imageFiles);
+    }
+
+    if (docFiles.length === 0 || !onAttachDocuments) return;
 
     setIsParsingDoc(true);
     setDocError(null);
     const drafts: ParsedDocumentDraft[] = [];
     const errors: string[] = [];
 
-    for (const file of files) {
+    for (const file of docFiles) {
       try {
         drafts.push(await parseUploadedFile(file));
       } catch (err) {
@@ -270,6 +379,8 @@ export function ChatPanel({
 
   const isFreeTalk = sessionMode === 'freetalk';
   const gapById = new Map(gaps.map((g) => [g.id, g]));
+  const conceptById = new Map(concepts.map((c) => [c.id, c]));
+  void rules;
 
   const renderFloatingComposer = (centered: boolean) => (
     <form
@@ -291,10 +402,46 @@ export function ChatPanel({
         </div>
       )}
 
+      {stagedImages.length > 0 && (
+        <div className="mb-2 flex flex-wrap gap-1.5">
+          {stagedImages.map((img) => (
+            <span
+              key={img.id}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#e7e0d9] bg-[#faf6f2] py-0.5 pr-2 pl-1 text-[11px] font-medium text-[#1c1917]"
+            >
+              <img
+                src={img.dataUrl}
+                alt={img.fileName}
+                className="h-5 w-5 rounded-full object-cover"
+              />
+              <span className="max-w-[140px] truncate">{img.fileName}</span>
+              <button
+                type="button"
+                onClick={() => setStagedImages((prev) => prev.filter((x) => x.id !== img.id))}
+                className="rounded-full p-0.5 text-[#9b938b] hover:bg-[#e8e1da] hover:text-[#1c1917] cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
       <textarea
         ref={textareaRef}
         value={draftText}
         onChange={(e) => onDraftChange(e.target.value)}
+        onPaste={(e) => {
+          const items = Array.from(e.clipboardData?.items ?? []);
+          const imgFiles = items
+            .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
+            .map((it) => it.getAsFile())
+            .filter((f): f is File => Boolean(f));
+          if (imgFiles.length > 0) {
+            e.preventDefault();
+            void handleStageImages(imgFiles);
+          }
+        }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
@@ -321,6 +468,31 @@ export function ChatPanel({
           >
             <Plus className="h-4 w-4" />
           </button>
+
+          <button
+            type="button"
+            disabled={isCompressingImg || isTeaching}
+            onClick={() => imageFileInputRef.current?.click()}
+            title={t.chatAttachImageTitle}
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-[#e7e0d9] bg-white text-[#44403c] transition-all duration-200 hover:bg-[#f5f0eb] hover:text-[#1c1917] active:scale-95 disabled:opacity-50 cursor-pointer"
+          >
+            {isCompressingImg ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <ImagePlus className="h-3.5 w-3.5" />
+            )}
+          </button>
+          <input
+            ref={imageFileInputRef}
+            type="file"
+            multiple
+            accept={ACCEPTED_IMAGE_EXTENSIONS}
+            onChange={(e) => {
+              if (e.target.files) void handleStageImages(e.target.files);
+              e.target.value = '';
+            }}
+            className="hidden"
+          />
 
           {onAttachDocuments && (
             <>
@@ -420,14 +592,26 @@ export function ChatPanel({
             </button>
           )}
 
-          <button
-            type="submit"
-            disabled={!draftText.trim() || isTeaching}
-            title={t.chatSendTitle}
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-[#1c1917] text-white transition-all duration-200 hover:bg-[#332e2b] active:scale-90 disabled:cursor-not-allowed disabled:bg-[#e7e0d9] disabled:text-[#a8a29e] cursor-pointer"
-          >
-            {isTeaching ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
-          </button>
+          {isTeaching && onStop ? (
+            <button
+              type="button"
+              onClick={onStop}
+              title={t.chatStop}
+              aria-label={t.chatStop}
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-[#1c1917] text-white transition-all duration-200 hover:bg-[#332e2b] active:scale-90 cursor-pointer"
+            >
+              <Square className="h-3 w-3 fill-current" />
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={(!draftText.trim() && stagedImages.length === 0) || isTeaching || isCompressingImg}
+              title={t.chatSendTitle}
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-[#1c1917] text-white transition-all duration-200 hover:bg-[#332e2b] active:scale-90 disabled:cursor-not-allowed disabled:bg-[#e7e0d9] disabled:text-[#a8a29e] cursor-pointer"
+            >
+              {isTeaching ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
+            </button>
+          )}
         </div>
       </div>
     </form>
@@ -439,7 +623,7 @@ export function ChatPanel({
       <div
         ref={emptyStageRef}
         onDragOver={(e) => {
-          if (onAttachDocuments && e.dataTransfer.types.includes('Files')) {
+          if (e.dataTransfer.types.includes('Files')) {
             e.preventDefault();
             setIsDraggingDoc(true);
           }
@@ -448,7 +632,7 @@ export function ChatPanel({
           if (e.currentTarget === e.target) setIsDraggingDoc(false);
         }}
         onDrop={(e) => {
-          if (!onAttachDocuments || !e.dataTransfer.files?.length) return;
+          if (!e.dataTransfer.files?.length) return;
           e.preventDefault();
           setIsDraggingDoc(false);
           void handleAttachFiles(e.dataTransfer.files);
@@ -459,7 +643,7 @@ export function ChatPanel({
           <div className="pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-3xl border-2 border-dashed border-[#1c1917] bg-[#faf6f2]/90 backdrop-blur-xs">
             <span className="inline-flex items-center gap-2 rounded-full bg-[#1c1917] px-4 py-2 text-xs font-medium text-white">
               <FileText className="h-3.5 w-3.5" />
-              {t.chatDropOverlay(apprenticeName)}
+              {t.chatDropImageOverlay(apprenticeName)}
             </span>
           </div>
         )}
@@ -522,7 +706,7 @@ export function ChatPanel({
     <div
       ref={activeStageRef}
       onDragOver={(e) => {
-        if (onAttachDocuments && e.dataTransfer.types.includes('Files')) {
+        if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
           setIsDraggingDoc(true);
         }
@@ -531,7 +715,7 @@ export function ChatPanel({
         if (e.currentTarget === e.target) setIsDraggingDoc(false);
       }}
       onDrop={(e) => {
-        if (!onAttachDocuments || !e.dataTransfer.files?.length) return;
+        if (!e.dataTransfer.files?.length) return;
         e.preventDefault();
         setIsDraggingDoc(false);
         void handleAttachFiles(e.dataTransfer.files);
@@ -542,7 +726,7 @@ export function ChatPanel({
         <div className="pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-3xl border-2 border-dashed border-[#1c1917] bg-[#faf6f2]/90 backdrop-blur-xs">
           <span className="inline-flex items-center gap-2 rounded-full bg-[#1c1917] px-4 py-2 text-xs font-medium text-white">
             <FileText className="h-3.5 w-3.5" />
-            {t.chatDropOverlay(apprenticeName)}
+            {t.chatDropImageOverlay(apprenticeName)}
           </span>
         </div>
       )}
@@ -579,8 +763,26 @@ export function ChatPanel({
                   ref={(el) => {
                     msgRefs.current[msg.id] = el;
                   }}
-                  className="animate-ea-fade-up flex min-w-0 flex-col items-end"
+                  className="animate-ea-fade-up flex min-w-0 flex-col items-end gap-1.5"
                 >
+                  {msg.images && msg.images.length > 0 && (
+                    <div className="flex max-w-[85%] flex-wrap justify-end gap-2">
+                      {msg.images.map((img, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          onClick={() => setZoomedImage(img.dataUrl)}
+                          className="overflow-hidden rounded-xl border border-[#e7e0d9] bg-white shadow-xs transition-transform hover:scale-[1.02] cursor-pointer"
+                        >
+                          <img
+                            src={img.dataUrl}
+                            alt={img.fileName}
+                            className="h-24 w-auto max-w-[180px] object-cover"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <div
                     className={`min-w-0 max-w-[85%] overflow-hidden rounded-2xl px-4 py-3 text-[14.5px] leading-relaxed text-[#1c1917] transition-all duration-300 ${
                       isHighlighted
@@ -628,13 +830,92 @@ export function ChatPanel({
                 }}
                 className="animate-ea-fade-up space-y-2.5"
               >
-                <div className="flex items-center gap-2">
-                  <ApprenticeMark emotion={emotion} stage={knowledgeStage} size={26} />
-                  <span className="text-xs font-semibold text-[#1c1917]">{apprenticeName}</span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ApprenticeMark emotion={emotion} stage={knowledgeStage} size={26} />
+                    <span className="text-xs font-semibold text-[#1c1917]">{apprenticeName}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyMessage(msg.id, msg.content)}
+                    title={copiedMsgId === msg.id ? t.chatCopied : t.chatCopy}
+                    aria-label={copiedMsgId === msg.id ? t.chatCopied : t.chatCopy}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#9b938b] transition-colors hover:bg-[#efeae4] hover:text-[#1c1917] cursor-pointer"
+                  >
+                    {copiedMsgId === msg.id ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-700" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                  </button>
                 </div>
 
                 <div className="min-w-0 w-full pl-8 text-[15px] leading-[1.75] text-[#292524]">
                   <RichStudyText content={msg.content} compact />
+
+                  {msg.brainDiff && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      {msg.brainDiff.addedConceptIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onInspectBrainNode?.(msg.brainDiff!.addedConceptIds[0])}
+                          className="inline-flex items-center gap-1 rounded-full border border-[#e7e0d9] bg-white px-2 py-0.5 text-[10.5px] font-medium text-[#57534e] transition-colors hover:border-[#1c1917] hover:text-[#1c1917] cursor-pointer"
+                        >
+                          <Network className="h-2.5 w-2.5 text-amber-600" />
+                          {msg.brainDiff.addedConceptIds.length === 1 &&
+                          conceptById.get(msg.brainDiff.addedConceptIds[0])
+                            ? `+ ${conceptById.get(msg.brainDiff.addedConceptIds[0])!.label}`
+                            : t.brainDiffAddedConcept(msg.brainDiff.addedConceptIds.length)}
+                        </button>
+                      )}
+                      {msg.brainDiff.updatedConceptIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onInspectBrainNode?.(msg.brainDiff!.updatedConceptIds[0])}
+                          className="inline-flex items-center gap-1 rounded-full border border-[#e7e0d9] bg-[#faf6f2] px-2 py-0.5 text-[10.5px] font-medium text-[#6e6760] transition-colors hover:border-[#1c1917] hover:text-[#1c1917] cursor-pointer"
+                        >
+                          {t.brainDiffUpdatedConcept(msg.brainDiff.updatedConceptIds.length)}
+                        </button>
+                      )}
+                      {msg.brainDiff.addedRuleIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onInspectBrainNode?.(msg.brainDiff!.addedRuleIds[0])}
+                          className="inline-flex items-center gap-1 rounded-full border border-[#e7e0d9] bg-white px-2 py-0.5 text-[10.5px] font-medium text-[#57534e] transition-colors hover:border-[#1c1917] hover:text-[#1c1917] cursor-pointer"
+                        >
+                          {t.brainDiffAddedRule(msg.brainDiff.addedRuleIds.length)}
+                        </button>
+                      )}
+                      {msg.brainDiff.updatedRuleIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onInspectBrainNode?.(msg.brainDiff!.updatedRuleIds[0])}
+                          className="inline-flex items-center gap-1 rounded-full border border-[#e7e0d9] bg-[#faf6f2] px-2 py-0.5 text-[10.5px] font-medium text-[#6e6760] transition-colors hover:border-[#1c1917] hover:text-[#1c1917] cursor-pointer"
+                        >
+                          {t.brainDiffUpdatedRule(msg.brainDiff.updatedRuleIds.length)}
+                        </button>
+                      )}
+                      {msg.brainDiff.removedRuleIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onInspectBrainNode?.()}
+                          className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10.5px] font-medium text-rose-700 transition-colors hover:border-rose-300 cursor-pointer"
+                        >
+                          {t.brainDiffRemovedRule(msg.brainDiff.removedRuleIds.length)}
+                        </button>
+                      )}
+                      {msg.brainDiff.resolvedGapCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onInspectBrainNode?.()}
+                          className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10.5px] font-medium text-emerald-700 transition-colors hover:border-emerald-300 cursor-pointer"
+                        >
+                          <Check className="h-2.5 w-2.5" />
+                          {t.brainDiffResolvedGap(msg.brainDiff.resolvedGapCount)}
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   {messageOpenGaps.length > 0 && (
                     <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -717,6 +998,19 @@ export function ChatPanel({
           {renderFloatingComposer(false)}
         </div>
       </div>
+
+      {zoomedImage && (
+        <div
+          onClick={() => setZoomedImage(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1c1917]/75 p-4 backdrop-blur-xs animate-ea-fade-in"
+        >
+          <img
+            src={zoomedImage}
+            alt=""
+            className="max-h-[88vh] max-w-[92vw] rounded-2xl object-contain shadow-2xl"
+          />
+        </div>
+      )}
     </div>
   );
 }

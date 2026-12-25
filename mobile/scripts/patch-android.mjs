@@ -106,7 +106,7 @@ if (fs.existsSync(appBuildGradlePath)) {
   let gradle = fs.readFileSync(appBuildGradlePath, 'utf-8');
 
   // Sync versionName from root package.json and bump versionCode monotonically in CI
-  let versionName = '0.4.2';
+  let versionName = '0.4.3';
   try {
     const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf-8'));
     if (typeof rootPkg.version === 'string' && rootPkg.version.trim()) {

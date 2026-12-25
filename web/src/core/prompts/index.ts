@@ -26,6 +26,20 @@ export function getMessageText(content: ChatMessage['content'] | undefined): str
     .join('\n');
 }
 
+function buildMultimodalUserContent(
+  textPrompt: string,
+  images?: Array<{ fileName: string; dataUrl: string }>
+): ChatMessage['content'] {
+  if (!images || images.length === 0) return textPrompt;
+  return [
+    { type: 'text', text: textPrompt },
+    ...images.map((img) => ({
+      type: 'image_url' as const,
+      image_url: { url: img.dataUrl },
+    })),
+  ];
+}
+
 const LEVEL_PERSONA_GUIDE: Record<StudentLevel, string> = {
   beginner:
     '你是**零基础小白**学生：没有学过任何专业术语和前置概念，遇到没解释过的词会老实发问，喜欢拿最直观的生活画面来类比。',
@@ -92,8 +106,13 @@ ${studyMaterial.trim() ? `老师提供的参考资料摘要（仅用于判断前
  */
 export function buildExtractorMessages(
   brain: ApprenticeBrain,
-  studentMessage: string
+  studentMessage: string,
+  images?: Array<{ fileName: string; dataUrl: string }>
 ): ChatMessage[] {
+  const imageCue =
+    images && images.length > 0
+      ? `\n\n（老师同时附带了 ${images.length} 张讲解图片，请结合图片中的公式、推导步骤或图示内容一并忠实记录。）`
+      : '';
   const isFreeTalk = brain.sessionMode === 'freetalk';
   const needsAutoTitle = isFreeTalk && (!brain.subject || brain.subject === '自由漫谈');
   const currentBrainSummary = {
@@ -170,16 +189,19 @@ export function buildExtractorMessages(
       },
       {
         role: 'user',
-        content: `当前自由漫谈话题：${brain.subject}
+        content: buildMultimodalUserContent(
+          `当前自由漫谈话题：${brain.subject}
 当前电子学生大脑状态（BRAIN_JSON）：
 ${JSON.stringify(currentBrainSummary, null, 2)}
 
 老师刚刚聊的内容：
 """
 ${studentMessage}
-"""
+"""${imageCue}
 
 请严格按照自由漫谈铁律输出 JSON 补丁：`,
+          images
+        ),
       },
     ];
   }
@@ -231,16 +253,19 @@ ${studentMessage}
     },
     {
       role: 'user',
-      content: `当前学科：${brain.subject}
+      content: buildMultimodalUserContent(
+        `当前学科：${brain.subject}
 当前电子学生大脑状态（BRAIN_JSON）：
 ${JSON.stringify(currentBrainSummary, null, 2)}
 
 老师刚刚讲的内容：
 """
 ${studentMessage}
-"""
+"""${imageCue}
 
 请严格按照铁律输出 JSON 补丁：`,
+        images
+      ),
     },
   ];
 }
@@ -251,8 +276,13 @@ ${studentMessage}
 export function buildApprenticeTeachMessages(
   isolatedBrain: IsolatedExamBrainView,
   studentMessage: string,
-  recentMessages: TeachingMessage[] = []
+  recentMessages: TeachingMessage[] = [],
+  images?: Array<{ fileName: string; dataUrl: string }>
 ): ChatMessage[] {
+  const imageCue =
+    images && images.length > 0
+      ? `\n\n（老师同时附带了 ${images.length} 张讲解图片，请结合图片内容理解并自然回应。）`
+      : '';
   const isFreeTalk = isolatedBrain.sessionMode === 'freetalk';
   const levelGuide = LEVEL_PERSONA_GUIDE[isolatedBrain.studentLevel ?? 'beginner'];
   const hasTaughtKnowledge =
@@ -290,15 +320,18 @@ export function buildApprenticeTeachMessages(
       },
       {
         role: 'user',
-        content: `你当前的脑内知识（BRAIN_JSON）：
+        content: buildMultimodalUserContent(
+          `你当前的脑内知识（BRAIN_JSON）：
 ${JSON.stringify(isolatedBrain, null, 2)}
 ${recentTranscript ? `\n刚才聊过的几句：\n${recentTranscript}\n` : ''}
 对方刚刚说：
 """
 ${studentMessage}
-"""
+"""${imageCue}
 
 请像真人学习搭子一样自然接话并输出 JSON：`,
+          images
+        ),
       },
     ];
   }
@@ -334,15 +367,18 @@ ${questioningPolicy}
     },
     {
       role: 'user',
-      content: `你当前的脑内知识（BRAIN_JSON）：
+      content: buildMultimodalUserContent(
+        `你当前的脑内知识（BRAIN_JSON）：
 ${JSON.stringify(isolatedBrain, null, 2)}
 
 老师刚刚对你说：
 """
 ${studentMessage}
-"""
+"""${imageCue}
 
 请自然地以学生身份回复并输出 JSON：`,
+        images
+      ),
     },
   ];
 }

@@ -23,6 +23,24 @@ export interface CompleteJsonOptions {
   onStreamText?: (partialText: string) => void;
   /** Enable provider-native web search parameters when supported by the configured endpoint */
   webSearch?: boolean;
+  /** Optional AbortSignal to cancel ongoing requests/streams immediately */
+  signal?: AbortSignal;
+}
+
+export function createAbortError(): Error {
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException('The operation was aborted.', 'AbortError');
+  }
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+export function isAbortError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (!err || typeof err !== 'object') return false;
+  const name = (err as { name?: unknown }).name;
+  return name === 'AbortError';
 }
 
 export interface LLMClient {
@@ -459,8 +477,12 @@ export class OpenAICompatibleClient implements LLMClient {
     messages: ChatMessage[],
     temperature: number,
     useJsonMode: boolean,
-    enableWebSearch = false
+    enableWebSearch = false,
+    signal?: AbortSignal
   ): Promise<string> {
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
     const fetchFn = this.config.fetchImpl ?? globalThis.fetch;
     const url = resolveCompletionsUrl(this.config.baseUrl);
 
@@ -502,16 +524,20 @@ export class OpenAICompatibleClient implements LLMClient {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
+      signal,
     });
 
     const text = await res.text();
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
     if (!res.ok) {
       // Broad fallback: many vLLM / SGLang / university gateways reject `response_format` or provider search params
       if (useJsonMode && (res.status === 400 || res.status === 422 || res.status === 500)) {
-        return this.requestRaw(messages, temperature, false, enableWebSearch);
+        return this.requestRaw(messages, temperature, false, enableWebSearch, signal);
       }
       if (nativeSearchApplied && (res.status === 400 || res.status === 422)) {
-        return this.requestRaw(messages, temperature, false, false);
+        return this.requestRaw(messages, temperature, false, false, signal);
       }
       throw new Error(`LLM API 请求失败 (${res.status}): ${text.slice(0, 300)}`);
     }
@@ -524,8 +550,12 @@ export class OpenAICompatibleClient implements LLMClient {
     temperature: number,
     useJsonMode: boolean,
     onRawUpdate: (assembled: string) => void,
-    enableWebSearch = false
+    enableWebSearch = false,
+    signal?: AbortSignal
   ): Promise<string> {
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
     const fetchFn = this.config.fetchImpl ?? globalThis.fetch;
     const url = resolveCompletionsUrl(this.config.baseUrl);
 
@@ -564,21 +594,35 @@ export class OpenAICompatibleClient implements LLMClient {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
+      signal,
     });
 
     if (!res.ok) {
       const errText = await res.text();
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
       if (useJsonMode && (res.status === 400 || res.status === 422 || res.status === 500)) {
-        return this.requestRawStream(messages, temperature, false, onRawUpdate, enableWebSearch);
+        return this.requestRawStream(
+          messages,
+          temperature,
+          false,
+          onRawUpdate,
+          enableWebSearch,
+          signal
+        );
       }
       if (nativeSearchApplied && (res.status === 400 || res.status === 422)) {
-        return this.requestRawStream(messages, temperature, false, onRawUpdate, false);
+        return this.requestRawStream(messages, temperature, false, onRawUpdate, false, signal);
       }
       throw new Error(`LLM API 请求失败 (${res.status}): ${errText.slice(0, 300)}`);
     }
 
     if (!res.body || typeof res.body.getReader !== 'function') {
       const fullText = await res.text();
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
       const extracted = extractResponseContent(fullText);
       onRawUpdate(extracted);
       return extracted;
@@ -590,6 +634,18 @@ export class OpenAICompatibleClient implements LLMClient {
     let pendingLine = '';
     let sseAssembled = '';
     let sseReasoning = '';
+
+    const onAbort = () => {
+      void reader.cancel().catch(() => {});
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        reader.releaseLock();
+        throw createAbortError();
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
 
     const consumeLine = (line: string) => {
       const trimmed = line.trim();
@@ -622,7 +678,13 @@ export class OpenAICompatibleClient implements LLMClient {
 
     try {
       while (true) {
+        if (signal?.aborted) {
+          throw createAbortError();
+        }
         const { done, value } = await reader.read();
+        if (signal?.aborted) {
+          throw createAbortError();
+        }
         if (done) break;
         const textChunk = decoder.decode(value, { stream: true });
         rawBody += textChunk;
@@ -642,7 +704,14 @@ export class OpenAICompatibleClient implements LLMClient {
         consumeLine(pendingLine);
       }
     } finally {
+      if (signal) {
+        signal.removeEventListener('abort', onAbort);
+      }
       reader.releaseLock();
+    }
+
+    if (signal?.aborted) {
+      throw createAbortError();
     }
 
     if (sseAssembled.trim()) {
@@ -670,6 +739,9 @@ export class OpenAICompatibleClient implements LLMClient {
     let lastError: unknown;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (options.signal?.aborted) {
+        throw createAbortError();
+      }
       // Use json_object mode on attempt 0; disable on retry in case the endpoint dislikes json_object
       const useJsonMode = attempt === 0;
       let raw = '';
@@ -689,14 +761,16 @@ export class OpenAICompatibleClient implements LLMClient {
                 emit(partial);
               }
             },
-            enableWebSearch && attempt === 0
+            enableWebSearch && attempt === 0,
+            options.signal
           );
         } else {
           raw = await this.requestRaw(
             workingMessages,
             temperature,
             useJsonMode,
-            enableWebSearch && attempt === 0
+            enableWebSearch && attempt === 0,
+            options.signal
           );
         }
         const json = extractJsonObject(raw);
@@ -717,6 +791,9 @@ export class OpenAICompatibleClient implements LLMClient {
           },
         ];
       } catch (err) {
+        if (isAbortError(err, options.signal)) {
+          throw err;
+        }
         lastError = err;
         if (attempt === maxRetries) break;
         if (raw) {

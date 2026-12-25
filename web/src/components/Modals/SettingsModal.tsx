@@ -1,5 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Eye, EyeOff, Globe, Loader2, Lock, Play, Shield, Volume2, X } from 'lucide-react';
+import {
+  Check,
+  Eye,
+  EyeOff,
+  Globe,
+  Loader2,
+  Lock,
+  Moon,
+  Play,
+  Plus,
+  Trash2,
+  Volume2,
+  X,
+} from 'lucide-react';
 import { getTranslations } from '../../i18n/index.js';
 import { detectLocalOllama } from '../../platform/desktop.js';
 import {
@@ -11,7 +24,62 @@ import {
   type SpeechVoiceOption,
 } from '../../platform/speech.js';
 import { LLM_PROVIDER_PRESETS } from '../../presets/index.js';
-import type { AppLanguage, AppSettings } from '../../store/db.js';
+import type { ApiProfile, AppLanguage, AppSettings, AppTheme } from '../../store/db.js';
+
+function isGenericProfileName(name: string): boolean {
+  const trimmed = name.trim();
+  if (!trimmed) return true;
+  if (trimmed === '默认配置' || trimmed === 'Default') return true;
+  return /^(配置|Profile)\s*\d+$/i.test(trimmed);
+}
+
+function buildInitialProfiles(s: AppSettings): { profiles: ApiProfile[]; activeId: string } {
+  if (s.apiProfiles && s.apiProfiles.length > 0) {
+    const list = s.apiProfiles.map((p) => ({
+      id: p.id,
+      name: p.name,
+      baseUrl: p.baseUrl,
+      apiKey: p.apiKey,
+      model: p.model,
+      visionModel: p.visionModel ?? '',
+      searchApiKey: p.searchApiKey ?? '',
+    }));
+    const activeId =
+      s.activeApiProfileId && list.some((p) => p.id === s.activeApiProfileId)
+        ? s.activeApiProfileId
+        : list[0].id;
+    return { profiles: list, activeId };
+  }
+
+  const matchedPreset = LLM_PROVIDER_PRESETS.find(
+    (p) =>
+      p.baseUrl.replace(/\/+$/, '').toLowerCase() === s.baseUrl.trim().replace(/\/+$/, '').toLowerCase() ||
+      (s.model.trim() && p.defaultModel.toLowerCase() === s.model.trim().toLowerCase())
+  );
+  const inferredName = matchedPreset
+    ? s.language === 'en'
+      ? matchedPreset.nameEn
+      : matchedPreset.name
+    : s.language === 'en'
+      ? 'Default'
+      : '默认配置';
+
+  const id = `prof_${Date.now()}_init`;
+  return {
+    profiles: [
+      {
+        id,
+        name: inferredName,
+        baseUrl: s.baseUrl,
+        apiKey: s.apiKey,
+        model: s.model,
+        visionModel: s.visionModel ?? '',
+        searchApiKey: s.searchApiKey ?? '',
+      },
+    ],
+    activeId: id,
+  };
+}
 
 interface SettingsModalProps {
   open: boolean;
@@ -31,15 +99,14 @@ export function SettingsModal({
   onTestConnection,
 }: SettingsModalProps) {
   const [language, setLanguage] = useState<AppLanguage>(settings.language ?? 'zh');
+  const [theme, setTheme] = useState<AppTheme>(settings.theme ?? 'light');
   const [mode, setMode] = useState<'demo' | 'live'>(settings.mode);
-  const [baseUrl, setBaseUrl] = useState(settings.baseUrl);
-  const [apiKey, setApiKey] = useState(settings.apiKey);
-  const [model, setModel] = useState(settings.model);
-  const [visionModel, setVisionModel] = useState(settings.visionModel ?? '');
-  const [searchApiKey, setSearchApiKey] = useState(settings.searchApiKey ?? '');
+  const [profiles, setProfiles] = useState<ApiProfile[]>(() => buildInitialProfiles(settings).profiles);
+  const [activeProfileId, setActiveProfileId] = useState<string>(
+    () => buildInitialProfiles(settings).activeId
+  );
   const [ttsVoiceURI, setTtsVoiceURI] = useState(settings.ttsVoiceURI ?? '');
   const [ttsRate, setTtsRate] = useState(settings.ttsRate ?? 1.05);
-  const [privacyRedact, setPrivacyRedact] = useState(settings.privacyRedact ?? true);
   const [voices, setVoices] = useState<SpeechVoiceOption[]>([]);
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -61,15 +128,13 @@ export function SettingsModal({
       setIsClosing(false);
       setRendered(true);
       setLanguage(settings.language ?? 'zh');
+      setTheme(settings.theme ?? 'light');
       setMode(settings.mode);
-      setBaseUrl(settings.baseUrl);
-      setApiKey(settings.apiKey);
-      setModel(settings.model);
-      setVisionModel(settings.visionModel ?? '');
-      setSearchApiKey(settings.searchApiKey ?? '');
+      const seeded = buildInitialProfiles(settings);
+      setProfiles(seeded.profiles);
+      setActiveProfileId(seeded.activeId);
       setTtsVoiceURI(settings.ttsVoiceURI ?? '');
       setTtsRate(settings.ttsRate ?? 1.05);
-      setPrivacyRedact(settings.privacyRedact ?? true);
       setTestResult(null);
     } else if (!open && wasOpen) {
       stopSpeaking();
@@ -111,10 +176,62 @@ export function SettingsModal({
   if (!rendered) return null;
 
   const t = getTranslations(language);
+  const activeProfile =
+    profiles.find((p) => p.id === activeProfileId) ?? profiles[0] ?? {
+      id: activeProfileId,
+      name: t.settingsProfileDefaultName,
+      baseUrl: settings.baseUrl,
+      apiKey: settings.apiKey,
+      model: settings.model,
+      visionModel: '',
+      searchApiKey: '',
+    };
+  const baseUrl = activeProfile.baseUrl;
+  const apiKey = activeProfile.apiKey;
+  const model = activeProfile.model;
+  const visionModel = activeProfile.visionModel ?? '';
+  const searchApiKey = activeProfile.searchApiKey ?? '';
+
+  const updateActiveProfile = (patch: Partial<ApiProfile>) => {
+    setProfiles((prev) =>
+      prev.map((p) => (p.id === activeProfile.id ? { ...p, ...patch } : p))
+    );
+  };
+
+  const handleAddProfile = () => {
+    const newId = `prof_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    const nextProfile: ApiProfile = {
+      id: newId,
+      name: t.settingsProfileNewName(profiles.length + 1),
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: '',
+      model: 'deepseek-chat',
+      visionModel: '',
+      searchApiKey: '',
+    };
+    setProfiles((prev) => [...prev, nextProfile]);
+    setActiveProfileId(newId);
+    setTestResult(null);
+  };
+
+  const handleDeleteProfile = (id: string) => {
+    if (profiles.length <= 1) return;
+    const remaining = profiles.filter((p) => p.id !== id);
+    setProfiles(remaining);
+    if (activeProfileId === id) {
+      setActiveProfileId(remaining[0].id);
+    }
+    setTestResult(null);
+  };
 
   const handleLanguageChange = (nextLang: AppLanguage) => {
     setLanguage(nextLang);
     void onSave({ language: nextLang });
+  };
+
+  const handleThemeChange = (nextTheme: AppTheme) => {
+    setTheme(nextTheme);
+    void onSave({ theme: nextTheme });
   };
 
   const handleTest = async () => {
@@ -130,9 +247,12 @@ export function SettingsModal({
     setTestResult(null);
     const res = await detectLocalOllama(language);
     if (res.ok && res.models[0]) {
-      setBaseUrl('http://localhost:11434/v1');
-      setApiKey('ollama');
-      setModel(res.models[0]);
+      updateActiveProfile({
+        baseUrl: 'http://localhost:11434/v1',
+        apiKey: 'ollama',
+        model: res.models[0],
+        ...(isGenericProfileName(activeProfile.name) ? { name: 'Ollama' } : {}),
+      });
     }
     setTestResult({ ok: res.ok, message: res.message });
     setDetectingOllama(false);
@@ -140,17 +260,30 @@ export function SettingsModal({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanedProfiles: ApiProfile[] = profiles.map((p) => ({
+      id: p.id,
+      name: p.name.trim() || p.model.trim() || t.settingsProfileDefaultName,
+      baseUrl: p.baseUrl.trim(),
+      apiKey: p.apiKey.trim(),
+      model: p.model.trim(),
+      visionModel: (p.visionModel ?? '').trim(),
+      searchApiKey: (p.searchApiKey ?? '').trim(),
+    }));
+    const savedActive =
+      cleanedProfiles.find((p) => p.id === activeProfile.id) ?? cleanedProfiles[0];
     await onSave({
       language,
+      theme,
       mode,
-      baseUrl: baseUrl.trim(),
-      apiKey: apiKey.trim(),
-      model: model.trim(),
-      visionModel: visionModel.trim(),
-      searchApiKey: searchApiKey.trim(),
+      apiProfiles: cleanedProfiles,
+      activeApiProfileId: savedActive.id,
+      baseUrl: savedActive.baseUrl,
+      apiKey: savedActive.apiKey,
+      model: savedActive.model,
+      visionModel: savedActive.visionModel ?? '',
+      searchApiKey: savedActive.searchApiKey ?? '',
       ttsVoiceURI,
       ttsRate,
-      privacyRedact,
     });
     stopSpeaking();
     onClose();
@@ -198,7 +331,7 @@ export function SettingsModal({
                 type="button"
                 onClick={() => handleLanguageChange('zh')}
                 className={`relative z-10 rounded-md px-3 py-1 font-medium transition-colors cursor-pointer ${
-                  language === 'zh' ? 'text-white' : 'text-[#6e6760] hover:text-[#1c1917]'
+                  language === 'zh' ? 'text-white gf-pill-active' : 'text-[#6e6760] hover:text-[#1c1917]'
                 }`}
               >
                 中文
@@ -207,11 +340,49 @@ export function SettingsModal({
                 type="button"
                 onClick={() => handleLanguageChange('en')}
                 className={`relative z-10 rounded-md px-3 py-1 font-medium transition-colors cursor-pointer ${
-                  language === 'en' ? 'text-white' : 'text-[#6e6760] hover:text-[#1c1917]'
+                  language === 'en' ? 'text-white gf-pill-active' : 'text-[#6e6760] hover:text-[#1c1917]'
                 }`}
               >
                 English
               </button>
+            </div>
+          </div>
+
+          {/* Appearance / Theme Switcher */}
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#e7e0d9] bg-white px-4 py-2.5">
+            <span className="inline-flex items-center gap-2 text-xs font-medium text-[#1c1917]">
+              <Moon className="h-3.5 w-3.5 text-[#6e6760]" />
+              {t.settingsThemeLabel}
+            </span>
+            <div className="relative grid grid-cols-3 rounded-lg bg-[#ece6df] p-0.5 text-xs">
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-[calc(33.333%-1.5px)] rounded-md bg-[#1c1917] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  theme === 'dark'
+                    ? 'translate-x-full'
+                    : theme === 'system'
+                      ? 'translate-x-[200%]'
+                      : 'translate-x-0'
+                }`}
+              />
+              {(
+                [
+                  { id: 'light' as const, label: t.settingsThemeLight },
+                  { id: 'dark' as const, label: t.settingsThemeDark },
+                  { id: 'system' as const, label: t.settingsThemeSystem },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handleThemeChange(opt.id)}
+                  className={`relative z-10 whitespace-nowrap rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
+                    theme === opt.id ? 'text-white gf-pill-active' : 'text-[#6e6760] hover:text-[#1c1917]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -270,29 +441,6 @@ export function SettingsModal({
             </div>
           )}
 
-          {/* On-Device PII Redaction Toggle */}
-          <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#e7e0d9] bg-white px-4 py-2.5">
-            <span className="inline-flex items-center gap-2 text-xs font-medium text-[#1c1917]">
-              <Shield className="h-3.5 w-3.5 text-[#6e6760]" />
-              {t.settingsPrivacyLabel}
-            </span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={privacyRedact}
-              onClick={() => setPrivacyRedact((v) => !v)}
-              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 cursor-pointer ${
-                privacyRedact ? 'bg-[#1c1917]' : 'bg-[#dcd5ce]'
-              }`}
-            >
-              <span
-                className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow-xs transition-transform duration-200 ${
-                  privacyRedact ? 'translate-x-[22px]' : 'translate-x-[3px]'
-                }`}
-              />
-            </button>
-          </div>
-
           <div className="grid grid-cols-2 gap-3">
             <button
               type="button"
@@ -327,6 +475,68 @@ export function SettingsModal({
 
           {mode === 'live' && (
             <div className="animate-ea-fade-up space-y-3.5 rounded-2xl border border-[#e7e0d9] bg-white p-4 copilot-card-shadow">
+              {/* Saved API Profiles Strip */}
+              <div className="space-y-2 border-b border-[#f0eae4] pb-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-[#78716c]">
+                    {t.settingsProfilesLabel}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleAddProfile}
+                    className="inline-flex items-center gap-1 rounded-full border border-[#e7e0d9] bg-[#faf6f2] px-2.5 py-0.5 text-[11px] font-medium text-[#1c1917] transition-colors hover:border-[#1c1917] cursor-pointer"
+                  >
+                    <Plus className="h-3 w-3" />
+                    {t.settingsProfileAdd}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {profiles.map((prof) => {
+                    const isActive = prof.id === activeProfile.id;
+                    return (
+                      <button
+                        key={prof.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveProfileId(prof.id);
+                          setTestResult(null);
+                        }}
+                        className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                          isActive
+                            ? 'bg-[#1c1917] text-white'
+                            : 'border border-[#e7e0d9] bg-[#faf6f2] text-[#44403c] hover:border-[#1c1917] hover:text-[#1c1917]'
+                        }`}
+                      >
+                        {prof.name.trim() || prof.model.trim() || t.settingsProfileDefaultName}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-2 pt-0.5">
+                  <input
+                    type="text"
+                    value={activeProfile.name}
+                    onChange={(e) => updateActiveProfile({ name: e.target.value })}
+                    placeholder={t.settingsProfileNamePlaceholder}
+                    aria-label={t.settingsProfileName}
+                    className="min-w-0 flex-1 rounded-xl border border-[#e7e0d9] bg-[#faf6f2] px-3 py-1.5 text-xs font-medium text-[#1c1917] focus:border-[#1c1917] focus:bg-white focus:outline-none"
+                  />
+                  {profiles.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteProfile(activeProfile.id)}
+                      title={t.settingsProfileDelete}
+                      aria-label={t.settingsProfileDelete}
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#e7e0d9] bg-[#faf6f2] text-[#78716c] transition-colors hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <div>
                 <span className="mb-1.5 block text-[11px] font-medium text-[#78716c]">
                   {t.settingsPresetsLabel}
@@ -337,9 +547,13 @@ export function SettingsModal({
                       key={p.id}
                       type="button"
                       onClick={() => {
-                        setBaseUrl(p.baseUrl);
-                        setModel(p.defaultModel);
-                        if (p.id === 'ollama' && !apiKey) setApiKey('ollama');
+                        const presetName = language === 'en' ? p.nameEn : p.name;
+                        updateActiveProfile({
+                          baseUrl: p.baseUrl,
+                          model: p.defaultModel,
+                          ...(p.id === 'ollama' && !apiKey ? { apiKey: 'ollama' } : {}),
+                          ...(isGenericProfileName(activeProfile.name) ? { name: presetName } : {}),
+                        });
                       }}
                       className="rounded-full border border-[#e7e0d9] bg-[#faf6f2] px-2.5 py-1 text-[11px] font-medium text-[#44403c] hover:border-[#1c1917] hover:text-[#1c1917] transition-colors cursor-pointer"
                     >
@@ -355,7 +569,7 @@ export function SettingsModal({
                   type="url"
                   required
                   value={baseUrl}
-                  onChange={(e) => setBaseUrl(e.target.value)}
+                  onChange={(e) => updateActiveProfile({ baseUrl: e.target.value })}
                   placeholder="https://api.deepseek.com/v1"
                   className="w-full rounded-xl border border-[#e7e0d9] bg-[#faf6f2] px-3 py-2 font-mono text-xs text-[#1c1917] focus:border-[#1c1917] focus:bg-white focus:outline-none"
                 />
@@ -370,7 +584,7 @@ export function SettingsModal({
                     type="text"
                     required
                     value={model}
-                    onChange={(e) => setModel(e.target.value)}
+                    onChange={(e) => updateActiveProfile({ model: e.target.value })}
                     placeholder="deepseek-chat"
                     className="w-full rounded-xl border border-[#e7e0d9] bg-[#faf6f2] px-3 py-2 font-mono text-xs text-[#1c1917] focus:border-[#1c1917] focus:bg-white focus:outline-none"
                   />
@@ -382,7 +596,7 @@ export function SettingsModal({
                     <input
                       type={showKey ? 'text' : 'password'}
                       value={apiKey}
-                      onChange={(e) => setApiKey(e.target.value)}
+                      onChange={(e) => updateActiveProfile({ apiKey: e.target.value })}
                       placeholder="sk-..."
                       className="w-full rounded-xl border border-[#e7e0d9] bg-[#faf6f2] px-3 py-2 pr-9 font-mono text-xs text-[#1c1917] focus:border-[#1c1917] focus:bg-white focus:outline-none"
                     />
@@ -405,7 +619,7 @@ export function SettingsModal({
                   <input
                     type="text"
                     value={visionModel}
-                    onChange={(e) => setVisionModel(e.target.value)}
+                    onChange={(e) => updateActiveProfile({ visionModel: e.target.value })}
                     placeholder={t.settingsVisionPlaceholder}
                     className="w-full rounded-xl border border-[#e7e0d9] bg-[#faf6f2] px-3 py-2 font-mono text-xs text-[#1c1917] focus:border-[#1c1917] focus:bg-white focus:outline-none"
                   />
@@ -417,7 +631,7 @@ export function SettingsModal({
                   <input
                     type="password"
                     value={searchApiKey}
-                    onChange={(e) => setSearchApiKey(e.target.value)}
+                    onChange={(e) => updateActiveProfile({ searchApiKey: e.target.value })}
                     placeholder={t.settingsSearchKeyPlaceholder}
                     className="w-full rounded-xl border border-[#e7e0d9] bg-[#faf6f2] px-3 py-2 font-mono text-xs text-[#1c1917] focus:border-[#1c1917] focus:bg-white focus:outline-none"
                   />

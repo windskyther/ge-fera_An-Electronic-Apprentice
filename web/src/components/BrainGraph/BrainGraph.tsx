@@ -15,13 +15,23 @@ import {
   type NodeProps,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { AlertTriangle, ArrowUpRight, LayoutGrid, Loader2, Sparkles } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  LayoutGrid,
+  Loader2,
+  Pencil,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   computeDocumentCoverage,
   type ApprenticeBrain,
   type ConceptNode,
   type CoverageStatus,
   type LearnedRule,
+  type NodeStatus,
   type ReferenceDocument,
 } from '@core/index.js';
 import { useI18n } from '../../i18n/index.js';
@@ -31,6 +41,8 @@ interface ConceptNodeData extends Record<string, unknown> {
   isBlamed: boolean;
   isHighlighted: boolean;
   onTraceMessage: (msgId: string) => void;
+  onEditConcept?: (concept: ConceptNode) => void;
+  onDeleteConcept?: (conceptId: string) => void;
 }
 
 interface RuleNodeData extends Record<string, unknown> {
@@ -38,6 +50,8 @@ interface RuleNodeData extends Record<string, unknown> {
   isBlamed: boolean;
   isHighlighted: boolean;
   onTraceMessage: (msgId: string) => void;
+  onEditRule?: (rule: LearnedRule) => void;
+  onDeleteRule?: (ruleId: string) => void;
 }
 
 const STATUS_DOT: Record<ConceptNode['status'], string> = {
@@ -50,12 +64,12 @@ const ConceptCardNode = memo(function ConceptCardNode({
   data,
 }: NodeProps<Node<ConceptNodeData>>) {
   const { t } = useI18n();
-  const { concept, isBlamed, isHighlighted, onTraceMessage } = data;
+  const { concept, isBlamed, isHighlighted, onTraceMessage, onEditConcept, onDeleteConcept } = data;
   const dotClass = STATUS_DOT[concept.status];
 
   return (
     <div
-      className={`w-[232px] cursor-grab active:cursor-grabbing rounded-2xl border bg-white p-3.5 copilot-card-shadow transition-[border-color,box-shadow] duration-200 ${
+      className={`group w-[232px] cursor-grab active:cursor-grabbing rounded-2xl border bg-white p-3.5 copilot-card-shadow transition-[border-color,box-shadow] duration-200 ${
         isBlamed
           ? 'border-rose-500 ring-2 ring-rose-200'
           : isHighlighted
@@ -72,9 +86,41 @@ const ConceptCardNode = memo(function ConceptCardNode({
             {concept.label}
           </span>
         </div>
-        <span className="shrink-0 text-[10px] font-medium text-[#78716c]">
-          {t.nodeStatus[concept.status]}
-        </span>
+        <div className="flex shrink-0 items-center gap-1">
+          {(onEditConcept || onDeleteConcept) && (
+            <div className="nodrag flex items-center gap-0.5 opacity-80 sm:opacity-0 transition-opacity duration-150 sm:group-hover:opacity-100">
+              {onEditConcept && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEditConcept(concept);
+                  }}
+                  title={t.brainEditNodeTitle}
+                  className="rounded p-0.5 text-[#9b938b] hover:bg-[#efeae4] hover:text-[#1c1917] cursor-pointer"
+                >
+                  <Pencil className="h-3 w-3" />
+                </button>
+              )}
+              {onDeleteConcept && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteConcept(concept.id);
+                  }}
+                  title={t.brainDeleteNode}
+                  className="rounded p-0.5 text-[#9b938b] hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          )}
+          <span className="text-[10px] font-medium text-[#78716c]">
+            {t.nodeStatus[concept.status]}
+          </span>
+        </div>
       </div>
 
       <p className="mt-1.5 line-clamp-3 text-xs leading-relaxed text-[#57534e]">
@@ -123,13 +169,13 @@ const ConceptCardNode = memo(function ConceptCardNode({
 
 const RuleCardNode = memo(function RuleCardNode({ data }: NodeProps<Node<RuleNodeData>>) {
   const { t } = useI18n();
-  const { rule, isBlamed, isHighlighted, onTraceMessage } = data;
+  const { rule, isBlamed, isHighlighted, onTraceMessage, onEditRule, onDeleteRule } = data;
   const missingBoundary =
     rule.condition.includes('未说明') || /unspecified|unknown|missing/i.test(rule.condition);
 
   return (
     <div
-      className={`w-[252px] cursor-grab active:cursor-grabbing rounded-2xl border p-3.5 copilot-card-shadow transition-[border-color,box-shadow] duration-200 ${
+      className={`group w-[252px] cursor-grab active:cursor-grabbing rounded-2xl border p-3.5 copilot-card-shadow transition-[border-color,box-shadow] duration-200 ${
         isBlamed
           ? 'border-rose-500 bg-rose-50/40 ring-2 ring-rose-200'
           : isHighlighted
@@ -143,11 +189,43 @@ const RuleCardNode = memo(function RuleCardNode({ data }: NodeProps<Node<RuleNod
         <span className="text-[10px] font-semibold tracking-wide text-[#78716c]">
           {/^r\d+$/.test(rule.id) ? t.ruleLabelNumbered(rule.id.slice(1)) : t.ruleLabelPlain}
         </span>
-        {isBlamed && (
-          <span className="shrink-0 rounded-md bg-rose-600 px-1.5 py-0.5 text-[10px] font-medium text-white">
-            {t.ruleBlamedBadge}
-          </span>
-        )}
+        <div className="flex shrink-0 items-center gap-1">
+          {(onEditRule || onDeleteRule) && (
+            <div className="nodrag flex items-center gap-0.5 opacity-80 sm:opacity-0 transition-opacity duration-150 sm:group-hover:opacity-100">
+              {onEditRule && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEditRule(rule);
+                  }}
+                  title={t.brainEditRuleTitle}
+                  className="rounded p-0.5 text-[#9b938b] hover:bg-[#efeae4] hover:text-[#1c1917] cursor-pointer"
+                >
+                  <Pencil className="h-3 w-3" />
+                </button>
+              )}
+              {onDeleteRule && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteRule(rule.id);
+                  }}
+                  title={t.brainDeleteNode}
+                  className="rounded p-0.5 text-[#9b938b] hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          )}
+          {isBlamed && (
+            <span className="shrink-0 rounded-md bg-rose-600 px-1.5 py-0.5 text-[10px] font-medium text-white">
+              {t.ruleBlamedBadge}
+            </span>
+          )}
+        </div>
       </div>
 
       <p className="mt-1.5 text-xs font-medium leading-relaxed text-[#1c1917]">
@@ -260,6 +338,13 @@ interface BrainGraphProps {
   onPickKeyPointToTeach?: (title: string) => void;
   onExtractOutlines?: () => void;
   onFocusNode?: (nodeId: string) => void;
+  onUpdateConcept?: (
+    conceptId: string,
+    patch: { label: string; understanding: string; status: NodeStatus }
+  ) => void;
+  onDeleteConcept?: (conceptId: string) => void;
+  onUpdateRule?: (ruleId: string, patch: { statement: string; condition: string }) => void;
+  onDeleteRule?: (ruleId: string) => void;
 }
 
 const COVERAGE_STYLE: Record<CoverageStatus, { dot: string; badge: string }> = {
@@ -295,11 +380,26 @@ export function BrainGraph({
   onPickKeyPointToTeach,
   onExtractOutlines,
   onFocusNode,
+  onUpdateConcept,
+  onDeleteConcept,
+  onUpdateRule,
+  onDeleteRule,
 }: BrainGraphProps) {
   const { lang, t } = useI18n();
   const [subView, setSubView] = useState<'graph' | 'gaps' | 'coverage'>('graph');
   const [hasCustomLayout, setHasCustomLayout] = useState(false);
   const [layoutResetTick, setLayoutResetTick] = useState(0);
+  const [editingConcept, setEditingConcept] = useState<{
+    id: string;
+    label: string;
+    understanding: string;
+    status: NodeStatus;
+  } | null>(null);
+  const [editingRule, setEditingRule] = useState<{
+    id: string;
+    statement: string;
+    condition: string;
+  } | null>(null);
   const [nodes, setNodes, onNodesChangeInternal] = useNodesState<Node>([]);
   const [edges, setEdges] = useEdgesState<Edge>([]);
 
@@ -323,6 +423,55 @@ export function BrainGraph({
   const stableTraceMessage = useCallback((msgId: string) => {
     onTraceRef.current(msgId);
   }, []);
+
+  const onDeleteConceptRef = useRef(onDeleteConcept);
+  onDeleteConceptRef.current = onDeleteConcept;
+  const onDeleteRuleRef = useRef(onDeleteRule);
+  onDeleteRuleRef.current = onDeleteRule;
+
+  const hasEditConcept = Boolean(onUpdateConcept);
+  const hasDeleteConcept = Boolean(onDeleteConcept);
+  const hasEditRule = Boolean(onUpdateRule);
+  const hasDeleteRule = Boolean(onDeleteRule);
+
+  const stableEditConcept = useCallback((concept: ConceptNode) => {
+    setEditingRule(null);
+    setEditingConcept({
+      id: concept.id,
+      label: concept.label,
+      understanding: concept.understanding,
+      status: concept.status,
+    });
+  }, []);
+
+  const stableDeleteConcept = useCallback((conceptId: string) => {
+    onDeleteConceptRef.current?.(conceptId);
+  }, []);
+
+  const stableEditRule = useCallback((rule: LearnedRule) => {
+    setEditingConcept(null);
+    setEditingRule({
+      id: rule.id,
+      statement: rule.statement,
+      condition: rule.condition,
+    });
+  }, []);
+
+  const stableDeleteRule = useCallback((ruleId: string) => {
+    onDeleteRuleRef.current?.(ruleId);
+  }, []);
+
+  useEffect(() => {
+    if (!editingConcept && !editingRule) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setEditingConcept(null);
+        setEditingRule(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingConcept, editingRule]);
 
   const prevBrainIdRef = useRef<string>(brain.id);
   const prevResetTickRef = useRef<number>(0);
@@ -363,6 +512,8 @@ export function BrainGraph({
             isBlamed: blamedConceptSet.has(concept.id),
             isHighlighted: highlightedNodeId === concept.id,
             onTraceMessage: stableTraceMessage,
+            onEditConcept: hasEditConcept ? stableEditConcept : undefined,
+            onDeleteConcept: hasDeleteConcept ? stableDeleteConcept : undefined,
           },
         });
       });
@@ -384,6 +535,8 @@ export function BrainGraph({
             isBlamed: blamedRuleSet.has(rule.id),
             isHighlighted: highlightedNodeId === rule.id,
             onTraceMessage: stableTraceMessage,
+            onEditRule: hasEditRule ? stableEditRule : undefined,
+            onDeleteRule: hasDeleteRule ? stableDeleteRule : undefined,
           },
         });
       });
@@ -475,7 +628,7 @@ export function BrainGraph({
             type="button"
             onClick={() => setSubView('graph')}
             className={`relative z-10 rounded-md px-2.5 py-1 font-medium whitespace-nowrap transition-colors duration-200 cursor-pointer ${
-              subView === 'graph' ? 'text-white' : 'text-[#6e6760] hover:text-[#1c1917]'
+              subView === 'graph' ? 'text-white gf-pill-active' : 'text-[#6e6760] hover:text-[#1c1917]'
             }`}
           >
             {hasDocuments ? t.graphTabShort : t.graphTabFull}
@@ -484,7 +637,7 @@ export function BrainGraph({
             type="button"
             onClick={() => setSubView('gaps')}
             className={`relative z-10 inline-flex items-center justify-center gap-1 rounded-md px-2.5 py-1 font-medium whitespace-nowrap transition-colors duration-200 cursor-pointer ${
-              subView === 'gaps' ? 'text-white' : 'text-[#6e6760] hover:text-[#1c1917]'
+              subView === 'gaps' ? 'text-white gf-pill-active' : 'text-[#6e6760] hover:text-[#1c1917]'
             }`}
           >
             {hasDocuments ? t.gapsTabShort : t.gapsTabFull}
@@ -503,7 +656,7 @@ export function BrainGraph({
               type="button"
               onClick={() => setSubView('coverage')}
               className={`relative z-10 inline-flex items-center justify-center gap-1 rounded-md px-2.5 py-1 font-medium whitespace-nowrap transition-colors duration-200 cursor-pointer ${
-                subView === 'coverage' ? 'text-white' : 'text-[#6e6760] hover:text-[#1c1917]'
+                subView === 'coverage' ? 'text-white gf-pill-active' : 'text-[#6e6760] hover:text-[#1c1917]'
               }`}
             >
               {t.coverageTabShort}
@@ -762,6 +915,204 @@ export function BrainGraph({
               {t.legendSolid}
             </span>
           </div>
+
+          {editingConcept && (
+            <div className="absolute inset-x-3 bottom-12 z-20 animate-ea-modal rounded-2xl border border-[#e7e0d9] bg-white p-4 shadow-xl space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[#1c1917]">{t.brainEditNodeTitle}</span>
+                <button
+                  type="button"
+                  onClick={() => setEditingConcept(null)}
+                  className="rounded-lg p-1 text-[#78716c] hover:bg-[#f3eeea] hover:text-[#1c1917] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="space-y-2">
+                <div>
+                  <label className="mb-1 block text-[10.5px] font-medium text-[#78716c]">
+                    {t.brainEditLabel}
+                  </label>
+                  <input
+                    type="text"
+                    value={editingConcept.label}
+                    onChange={(e) =>
+                      setEditingConcept((prev) => (prev ? { ...prev, label: e.target.value } : prev))
+                    }
+                    className="w-full rounded-xl border border-[#e7e0d9] bg-[#faf6f2] px-3 py-1.5 text-xs text-[#1c1917] focus:border-[#1c1917] focus:bg-white focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[10.5px] font-medium text-[#78716c]">
+                    {t.brainEditUnderstanding}
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={editingConcept.understanding}
+                    onChange={(e) =>
+                      setEditingConcept((prev) =>
+                        prev ? { ...prev, understanding: e.target.value } : prev
+                      )
+                    }
+                    className="w-full resize-none rounded-xl border border-[#e7e0d9] bg-[#faf6f2] px-3 py-1.5 text-xs text-[#1c1917] focus:border-[#1c1917] focus:bg-white focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[10.5px] font-medium text-[#78716c]">
+                    {t.brainEditStatus}
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(['solid', 'vague', 'flawed'] as const).map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() =>
+                          setEditingConcept((prev) => (prev ? { ...prev, status: st } : prev))
+                        }
+                        className={`rounded-lg px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                          editingConcept.status === st
+                            ? 'bg-[#1c1917] text-white'
+                            : 'border border-[#e7e0d9] bg-[#faf6f2] text-[#57534e] hover:border-[#cfc6bd]'
+                        }`}
+                      >
+                        {t.nodeStatus[st]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-1">
+                {onDeleteConcept ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const id = editingConcept.id;
+                      setEditingConcept(null);
+                      onDeleteConcept(id);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 cursor-pointer"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    {t.brainDeleteNode}
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setEditingConcept(null)}
+                    className="rounded-full px-3 py-1 text-[11px] font-medium text-[#6e6760] hover:bg-[#efeae4] cursor-pointer"
+                  >
+                    {t.examCancel}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!editingConcept.label.trim() || !editingConcept.understanding.trim()}
+                    onClick={() => {
+                      onUpdateConcept?.(editingConcept.id, {
+                        label: editingConcept.label.trim(),
+                        understanding: editingConcept.understanding.trim(),
+                        status: editingConcept.status,
+                      });
+                      setEditingConcept(null);
+                    }}
+                    className="rounded-full bg-[#1c1917] px-3.5 py-1 text-[11px] font-medium text-white hover:bg-[#332e2b] disabled:opacity-45 cursor-pointer"
+                  >
+                    {t.brainEditSave}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {editingRule && (
+            <div className="absolute inset-x-3 bottom-12 z-20 animate-ea-modal rounded-2xl border border-[#e7e0d9] bg-white p-4 shadow-xl space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[#1c1917]">{t.brainEditRuleTitle}</span>
+                <button
+                  type="button"
+                  onClick={() => setEditingRule(null)}
+                  className="rounded-lg p-1 text-[#78716c] hover:bg-[#f3eeea] hover:text-[#1c1917] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="space-y-2">
+                <div>
+                  <label className="mb-1 block text-[10.5px] font-medium text-[#78716c]">
+                    {t.brainEditStatement}
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={editingRule.statement}
+                    onChange={(e) =>
+                      setEditingRule((prev) =>
+                        prev ? { ...prev, statement: e.target.value } : prev
+                      )
+                    }
+                    className="w-full resize-none rounded-xl border border-[#e7e0d9] bg-[#faf6f2] px-3 py-1.5 text-xs text-[#1c1917] focus:border-[#1c1917] focus:bg-white focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[10.5px] font-medium text-[#78716c]">
+                    {t.brainEditCondition}
+                  </label>
+                  <input
+                    type="text"
+                    value={editingRule.condition}
+                    onChange={(e) =>
+                      setEditingRule((prev) =>
+                        prev ? { ...prev, condition: e.target.value } : prev
+                      )
+                    }
+                    className="w-full rounded-xl border border-[#e7e0d9] bg-[#faf6f2] px-3 py-1.5 text-xs text-[#1c1917] focus:border-[#1c1917] focus:bg-white focus:outline-none"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-1">
+                {onDeleteRule ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const id = editingRule.id;
+                      setEditingRule(null);
+                      onDeleteRule(id);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 cursor-pointer"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    {t.brainDeleteNode}
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setEditingRule(null)}
+                    className="rounded-full px-3 py-1 text-[11px] font-medium text-[#6e6760] hover:bg-[#efeae4] cursor-pointer"
+                  >
+                    {t.examCancel}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!editingRule.statement.trim()}
+                    onClick={() => {
+                      onUpdateRule?.(editingRule.id, {
+                        statement: editingRule.statement.trim(),
+                        condition: editingRule.condition.trim(),
+                      });
+                      setEditingRule(null);
+                    }}
+                    className="rounded-full bg-[#1c1917] px-3.5 py-1 text-[11px] font-medium text-white hover:bg-[#332e2b] disabled:opacity-45 cursor-pointer"
+                  >
+                    {t.brainEditSave}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

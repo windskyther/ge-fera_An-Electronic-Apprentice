@@ -26,6 +26,20 @@
       ) {
         document.documentElement.classList.add('ea-mini-window');
       }
+      try {
+        var savedTheme = window.localStorage.getItem('gf_theme') || 'light';
+        var isDark =
+          savedTheme === 'dark' ||
+          (savedTheme === 'system' &&
+            window.matchMedia &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches);
+        if (isDark) {
+          document.documentElement.classList.add('dark');
+          document.documentElement.style.colorScheme = 'dark';
+          var metaTheme = document.querySelector('meta[name="theme-color"]');
+          if (metaTheme) metaTheme.setAttribute('content', '#171513');
+        }
+      } catch (e) {}
     </script>
   </head>
   <body class="text-[#1c1917] antialiased selection:bg-[#e7e0d9] selection:text-[#1c1917]">

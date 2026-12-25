@@ -20,11 +20,14 @@ import {
   buildStudyMaterialDigest,
   buildTraceableStudioArtifact,
   chunkDocumentSections,
+  computeBrainDiff,
   computeDocumentCoverage,
   createEmptyBrain,
   createReviewCard,
   decodeMqttPackets,
   decryptJson,
+  deleteConceptFromBrain,
+  deleteRuleFromBrain,
   deriveEcdhSessionKey,
   deriveRoomCrypto,
   detectCaptureConflict,
@@ -42,6 +45,8 @@ import {
   formatPairingCode,
   generateEcdhKeyPair,
   getMessageText,
+  HomeRouteDecisionSchema,
+  isAbortError,
   isAcademicSearchQuery,
   mergeWorkspaceSnapshot,
   normalizePairingCode,
@@ -58,6 +63,8 @@ import {
   serializeBrainForExam,
   splitIntoChunkFrames,
   traceRuleOrigins,
+  updateConceptInBrain,
+  updateRuleInBrain,
   verifyExamGroundedness,
   type ChatMessage,
   type ExamQuestion,
@@ -1795,5 +1802,240 @@ describe('ge-fēra cross-course knowledge search, SM-2 review, and reader assist
     const filteredRss = filterAndRankWebResults(parsedRss, 'TGA 2026 游戏获奖', 'zh', 5);
     expect(filteredRss).toHaveLength(1);
     expect(filteredRss[0].sourceUrl).toBe('https://www.ifanr.com');
+  });
+
+  it('aborts OpenAICompatibleClient (non-stream & SSE), DemoSimulatorClient, and performWebSearch cleanly with zero retries', async () => {
+    // 1. Non-stream abort stops immediately with zero retries
+    let nonStreamCalls = 0;
+    const nonStreamController = new AbortController();
+    const nonStreamClient = new OpenAICompatibleClient({
+      baseUrl: 'https://example.com/v1',
+      apiKey: 'sk-test',
+      model: 'mock',
+      fetchImpl: async (_url, init) => {
+        nonStreamCalls += 1;
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true }
+          );
+          setTimeout(() => nonStreamController.abort(), 15);
+        });
+      },
+    });
+    let nonStreamErr: unknown;
+    try {
+      await nonStreamClient.completeJson(
+        [{ role: 'user', content: 'hi' }],
+        HomeRouteDecisionSchema,
+        { maxRetries: 2, signal: nonStreamController.signal }
+      );
+    } catch (err) {
+      nonStreamErr = err;
+    }
+    expect(isAbortError(nonStreamErr, nonStreamController.signal)).toBe(true);
+    expect(nonStreamCalls).toBe(1);
+
+    // 2. SSE stream abort cancels reader immediately with zero retries
+    let streamCalls = 0;
+    const streamController = new AbortController();
+    const encoder = new TextEncoder();
+    const streamClient = new OpenAICompatibleClient({
+      baseUrl: 'https://example.com/v1',
+      apiKey: 'sk-test',
+      model: 'mock',
+      fetchImpl: async () => {
+        streamCalls += 1;
+        const stream = new ReadableStream<Uint8Array>({
+          start(ctrl) {
+            ctrl.enqueue(
+              encoder.encode(
+                'data: {"choices":[{"delta":{"content":"{\\"reply\\":\\"hel"}}]}\n\n'
+              )
+            );
+            setTimeout(() => streamController.abort(), 20);
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+      },
+    });
+    const streamedChunks: string[] = [];
+    let streamErr: unknown;
+    try {
+      await streamClient.completeJson(
+        [{ role: 'user', content: 'hi' }],
+        HomeRouteDecisionSchema,
+        {
+          maxRetries: 2,
+          streamField: 'reply',
+          onStreamText: (t) => streamedChunks.push(t),
+          signal: streamController.signal,
+        }
+      );
+    } catch (err) {
+      streamErr = err;
+    }
+    expect(isAbortError(streamErr, streamController.signal)).toBe(true);
+    expect(streamCalls).toBe(1);
+    expect(streamedChunks.length).toBeGreaterThanOrEqual(1);
+
+    // 3. DemoSimulatorClient abort stops cleanly
+    const demoController = new AbortController();
+    const demoClient = new DemoSimulatorClient();
+    setTimeout(() => demoController.abort(), 20);
+    let demoErr: unknown;
+    try {
+      await demoClient.completeJson(
+        [
+          { role: 'system', content: '你是 ge-fēra 的中枢学习助手与智能路由器。' },
+          { role: 'user', content: '用户消息：\n"""\n你好\n"""' },
+        ],
+        HomeRouteDecisionSchema,
+        {
+          streamField: 'reply',
+          onStreamText: () => {},
+          signal: demoController.signal,
+        }
+      );
+    } catch (err) {
+      demoErr = err;
+    }
+    expect(isAbortError(demoErr, demoController.signal)).toBe(true);
+
+    // 4. performWebSearch skips fetch when already aborted
+    let searchCalls = 0;
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const abortedResults = await performWebSearch({
+      query: 'test query',
+      signal: preAborted.signal,
+      fetchImpl: async () => {
+        searchCalls += 1;
+        return new Response('[]', { status: 200 });
+      },
+    });
+    expect(abortedResults).toEqual([]);
+    expect(searchCalls).toBe(0);
+  });
+
+  it('computes Brain Diff pills, supports direct concept/rule edits & deletes, and sends multimodal teaching images', async () => {
+    const base = createEmptyBrain('牛顿定律', '小悟', 'diff_brain');
+    const afterAdd = applyExtractionPatch(
+      base,
+      {
+        upsertConcepts: [
+          {
+            label: '惯性',
+            understanding: '不受力保持原状态',
+            confidence: 0.7,
+            status: 'vague',
+          },
+        ],
+        upsertRules: [
+          {
+            statement: '合外力为零时加速度为零',
+            condition: '惯性参考系',
+            relatedConceptLabels: ['惯性'],
+          },
+        ],
+        removeRuleIds: [],
+        upsertGaps: [{ question: '非惯性系怎么办？', relatedConceptLabels: ['惯性'] }],
+        resolveGapIds: [],
+        extractionNotes: '',
+      },
+      'm1',
+      2000
+    );
+
+    const diff = computeBrainDiff(base, afterAdd);
+    expect(diff.addedConceptIds).toEqual(['c1']);
+    expect(diff.addedRuleIds).toEqual(['r1']);
+    expect(diff.addedGapCount).toBe(1);
+
+    // Direct concept edit recalculates mastery and confidence
+    const editedConcept = updateConceptInBrain(afterAdd, 'c1', {
+      label: '惯性定律',
+      understanding: '不受外力时保持静止或匀速直线运动',
+      status: 'solid',
+    });
+    expect(editedConcept.concepts[0].label).toBe('惯性定律');
+    expect(editedConcept.concepts[0].status).toBe('solid');
+    expect(editedConcept.concepts[0].confidence).toBeGreaterThanOrEqual(0.85);
+    expect(editedConcept.version).toBe(afterAdd.version + 1);
+
+    // Direct rule edit & delete
+    const editedRule = updateRuleInBrain(editedConcept, 'r1', {
+      statement: '合外力为零时速度保持恒定',
+      condition: '',
+    });
+    expect(editedRule.rules[0].statement).toBe('合外力为零时速度保持恒定');
+    expect(editedRule.rules[0].condition).toBe('未说明适用边界');
+
+    const deletedRule = deleteRuleFromBrain(editedRule, 'r1');
+    expect(deletedRule.rules).toHaveLength(0);
+
+    // Deleting a concept cleans dangling relatedConceptIds on rules and gaps
+    const deletedConcept = deleteConceptFromBrain(editedConcept, 'c1');
+    expect(deletedConcept.concepts).toHaveLength(0);
+    expect(deletedConcept.rules[0].relatedConceptIds).toEqual([]);
+    expect(deletedConcept.gaps[0].relatedConceptIds).toEqual([]);
+
+    // Multimodal teaching passes image_url parts to BOTH Extractor and Apprentice calls & records brainDiff
+    const capturedMessages: ChatMessage[][] = [];
+    const mockMultimodalClient: LLMClient = {
+      async completeJson<T>(messages: ChatMessage[], schema: z.ZodType<T, z.ZodTypeDef, unknown>) {
+        capturedMessages.push(messages);
+        if (capturedMessages.length === 1) {
+          return schema.parse({
+            upsertConcepts: [
+              {
+                label: '受力分析',
+                understanding: '按图示分解重力与支持力',
+                confidence: 0.85,
+                status: 'solid',
+              },
+            ],
+            upsertRules: [
+              {
+                statement: '斜面上重力沿斜面分量为 mgsinθ',
+                condition: '斜面倾角为 θ',
+                relatedConceptLabels: ['受力分析'],
+              },
+            ],
+            removeRuleIds: [],
+            upsertGaps: [],
+            resolveGapIds: [],
+            extractionNotes: '',
+          });
+        }
+        return schema.parse({
+          reply: '看懂图中分解啦，斜面上重力分量确实是 mgsinθ！',
+          emotion: 'aha',
+          focusedGapId: null,
+          readyForExam: false,
+        });
+      },
+    };
+
+    const engine = new ApprenticeEngine(mockMultimodalClient);
+    const turn = await engine.teach(createEmptyBrain('力学', '小悟', 'mm_brain'), '', {
+      images: [{ fileName: 'slope.png', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' }],
+    });
+
+    expect(turn.studentMessage.images).toHaveLength(1);
+    expect(turn.apprenticeMessage.brainDiff?.addedConceptIds).toEqual(['c1']);
+    expect(turn.apprenticeMessage.brainDiff?.addedRuleIds).toEqual(['r1']);
+    expect(capturedMessages).toHaveLength(2);
+    for (const callMsgs of capturedMessages) {
+      const userContent = callMsgs[1]?.content;
+      expect(Array.isArray(userContent)).toBe(true);
+      if (Array.isArray(userContent)) {
+        expect(userContent.some((p) => p.type === 'image_url')).toBe(true);
+      }
+    }
   });
 });

@@ -7,10 +7,25 @@ import type {
   ExamDiagnosis,
 } from '../brain/schema.js';
 import { getMessageText, type ChatMessage } from '../prompts/index.js';
-import type { CompleteJsonOptions, LLMClient } from './client.js';
+import { createAbortError, type CompleteJsonOptions, type LLMClient } from './client.js';
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError());
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
 }
 
 function extractUserBlock(content: string, startMarker: string, endMarker?: string): string {
@@ -52,8 +67,14 @@ export class DemoSimulatorClient implements LLMClient {
     const steps = Math.min(20, Math.max(4, Math.ceil(rawVal.length / 14)));
     const chunkSize = Math.max(1, Math.ceil(rawVal.length / steps));
     for (let pos = chunkSize; pos < rawVal.length; pos += chunkSize) {
+      if (options.signal?.aborted) {
+        throw createAbortError();
+      }
       options.onStreamText(rawVal.slice(0, pos));
-      await delay(16);
+      await delay(16, options.signal);
+    }
+    if (options.signal?.aborted) {
+      throw createAbortError();
     }
     options.onStreamText(rawVal);
     return parsed;
@@ -64,7 +85,7 @@ export class DemoSimulatorClient implements LLMClient {
     schema: z.ZodType<T, z.ZodTypeDef, unknown>,
     options?: CompleteJsonOptions
   ): Promise<T> {
-    await delay(options?.streamField ? 180 : 350);
+    await delay(options?.streamField ? 180 : 350, options?.signal);
     const sys = getMessageText(messages[0]?.content);
     const user = getMessageText(messages[1]?.content);
 

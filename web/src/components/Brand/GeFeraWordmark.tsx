@@ -19,12 +19,20 @@ export function GeFeraWordmark({
         : 'h-[44px]';
 
   return (
-    <img
-      src="/logo-wordmark.png"
-      alt="ge-fēra"
-      draggable={false}
-      className={`w-auto select-none object-contain ${heightClass} ${className}`}
-    />
+    <>
+      <img
+        src="/logo-wordmark.png"
+        alt="ge-fēra"
+        draggable={false}
+        className={`gf-logo-light w-auto select-none object-contain ${heightClass} ${className}`}
+      />
+      <img
+        src="/logo-wordmark-dark.png"
+        alt="ge-fēra"
+        draggable={false}
+        className={`gf-logo-dark w-auto select-none object-contain ${heightClass} ${className}`}
+      />
+    </>
   );
 }
 
@@ -47,7 +55,13 @@ export function GeFeraMonogram({
         src="/logo-wordmark.png"
         alt="ge-fēra"
         draggable={false}
-        className="h-full w-full object-contain"
+        className="gf-logo-light h-full w-full object-contain"
+      />
+      <img
+        src="/logo-wordmark-dark.png"
+        alt="ge-fēra"
+        draggable={false}
+        className="gf-logo-dark h-full w-full object-contain"
       />
     </span>
   );

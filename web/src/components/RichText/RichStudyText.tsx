@@ -93,7 +93,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   );
 
   return (
-    <div className="my-2.5 w-full min-w-0 max-w-full overflow-hidden rounded-xl border border-[#2f2b28] bg-[#1e1b18] text-[#f5f0eb]">
+    <div className="gf-code-block my-2.5 w-full min-w-0 max-w-full overflow-hidden rounded-xl border border-[#2f2b28] bg-[#1e1b18] text-[#f5f0eb]">
       <div className="flex items-center justify-between border-b border-white/10 px-3 py-1.5 text-[10.5px] text-stone-400">
         <span className="font-mono uppercase tracking-wider">{lang || 'code'}</span>
         <button

@@ -36,6 +36,7 @@ export interface StudySession {
   linkedCaptureId?: string;
   linkedLocation?: string;
   title: string;
+  pinned?: boolean;
   mode?: SessionMode;
   presetId: string | null;
   brain: ApprenticeBrain;
@@ -63,16 +64,30 @@ export interface HomeConversation {
 }
 
 export type AppLanguage = 'zh' | 'en';
+export type AppTheme = 'light' | 'dark' | 'system';
+
+export interface ApiProfile {
+  id: string;
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  visionModel?: string;
+  searchApiKey?: string;
+}
 
 export interface AppSettings {
   id: 'default';
   language: AppLanguage;
+  theme?: AppTheme;
   mode: 'demo' | 'live';
   baseUrl: string;
   apiKey: string;
   model: string;
   visionModel?: string;
   searchApiKey?: string;
+  apiProfiles?: ApiProfile[];
+  activeApiProfileId?: string;
   ttsVoiceURI?: string;
   ttsRate?: number;
   privacyRedact?: boolean;
@@ -82,6 +97,7 @@ export interface AppSettings {
 export const DEFAULT_SETTINGS: AppSettings = {
   id: 'default',
   language: 'zh',
+  theme: 'light',
   mode: 'demo',
   baseUrl: 'https://api.deepseek.com/v1',
   apiKey: '',

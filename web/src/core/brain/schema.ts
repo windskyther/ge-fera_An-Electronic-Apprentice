@@ -158,12 +158,31 @@ export const KnowledgeGapSchema = z.object({
 });
 export type KnowledgeGap = z.infer<typeof KnowledgeGapSchema>;
 
+export const TeachingBrainDiffSchema = z.object({
+  addedConceptIds: z.array(z.string()).default([]),
+  updatedConceptIds: z.array(z.string()).default([]),
+  addedRuleIds: z.array(z.string()).default([]),
+  updatedRuleIds: z.array(z.string()).default([]),
+  removedRuleIds: z.array(z.string()).default([]),
+  resolvedGapCount: z.number().int().nonnegative().default(0),
+  addedGapCount: z.number().int().nonnegative().default(0),
+});
+export type TeachingBrainDiff = z.infer<typeof TeachingBrainDiffSchema>;
+
+export const TeachingImageAttachmentSchema = z.object({
+  fileName: z.string().min(1),
+  dataUrl: z.string().min(1),
+});
+export type TeachingImageAttachment = z.infer<typeof TeachingImageAttachmentSchema>;
+
 export const TeachingMessageSchema = z.object({
   id: z.string().min(1),
   role: z.enum(['student', 'apprentice']),
   content: z.string().min(1),
   timestamp: z.number().int().nonnegative(),
   gapIds: z.array(z.string()).optional(),
+  brainDiff: TeachingBrainDiffSchema.optional(),
+  images: z.array(TeachingImageAttachmentSchema).optional(),
 });
 export type TeachingMessage = z.infer<typeof TeachingMessageSchema>;
 

@@ -13,15 +13,20 @@ import {
   computeGraphMasteryScore,
   createEmptyBrain,
   createReviewCard,
+  deleteConceptFromBrain,
+  deleteRuleFromBrain,
   detectCaptureConflict,
   detectNativeWebSearchProvider,
   enqueueSyncEnvelope,
+  isAbortError,
   mergeWorkspaceSnapshot,
   performWebSearch,
   resolveCaptureConflict,
   retrieveRelevantExcerpts,
   scheduleNextReview,
   searchKnowledgeBase,
+  updateConceptInBrain,
+  updateRuleInBrain,
   type AssistMode,
   type CaptureKind,
   type ConflictResolutionStrategy,
@@ -32,6 +37,7 @@ import {
   type HomeChatMessage,
   type HomeRouteActionBadge,
   type LLMClient,
+  type NodeStatus,
   type ParsedDocumentDraft,
   type ReferenceDocument,
   type ReviewCard,
@@ -45,6 +51,7 @@ import {
   type StudyConnection,
   type SyncConflictItem,
   type SyncEnvelope,
+  type TeachingImageAttachment,
   type WorkspaceSyncPayload,
 } from '@core/index.js';
 import { PRESET_SCENARIOS } from '../presets/index.js';
@@ -150,6 +157,16 @@ interface AppState {
   togglePinHomeConversation: (conversationId: string) => Promise<void>;
   renameHomeConversation: (conversationId: string, title: string) => Promise<void>;
   deleteHomeConversation: (conversationId: string) => Promise<void>;
+  stopHomeMessage: (conversationId?: string) => void;
+  regenerateHomeMessage: (
+    conversationId?: string,
+    options?: { webSearch?: boolean }
+  ) => Promise<void>;
+  editAndResendHomeMessage: (
+    messageId: string,
+    newContent: string,
+    options?: { webSearch?: boolean }
+  ) => Promise<void>;
   clearHomeMessages: () => Promise<void>;
   // Cross-device Sync & Studio
   buildWorkspaceSnapshot: (options?: {
@@ -242,6 +259,12 @@ interface AppState {
   gradeReviewCard: (cardId: string, quality: ReviewQuality) => Promise<void>;
   dismissReviewCard: (cardId: string) => void;
   deleteReviewCard: (cardId: string) => Promise<void>;
+  addReviewCardFromChat: (params: {
+    courseId: string;
+    frontPrompt: string;
+    backReference: string;
+    sourceLocation?: string;
+  }) => Promise<ReviewCard>;
 
   // Launch Electronic Apprentice directly from Course / Document / Selection
   launchApprenticeFromDocument: (params: {
@@ -280,10 +303,26 @@ interface AppState {
   extractOutlinesForSession: (sessionId: string) => Promise<void>;
   extractOutlinesForCourse: (courseId: string) => Promise<void>;
   deleteSession: (id: string) => Promise<void>;
+  togglePinSession: (sessionId: string) => Promise<void>;
+  renameSession: (sessionId: string, title: string) => Promise<void>;
+  setSessionCourse: (sessionId: string, courseId: string | undefined) => Promise<void>;
+  updateBrainConcept: (
+    sessionId: string,
+    conceptId: string,
+    patch: { label?: string; understanding?: string; status?: NodeStatus }
+  ) => Promise<void>;
+  deleteBrainConcept: (sessionId: string, conceptId: string) => Promise<void>;
+  updateBrainRule: (
+    sessionId: string,
+    ruleId: string,
+    patch: { statement?: string; condition?: string }
+  ) => Promise<void>;
+  deleteBrainRule: (sessionId: string, ruleId: string) => Promise<void>;
   resetActiveSession: () => Promise<void>;
   resetSessionsByIds: (ids: string[]) => Promise<void>;
 
-  sendTeaching: (text: string) => Promise<void>;
+  sendTeaching: (text: string, images?: TeachingImageAttachment[]) => Promise<void>;
+  stopTeaching: () => void;
   runExam: (question: ExamQuestion) => Promise<ExamRecord | null>;
   generateExamQuestionFromBrain: () => Promise<ExamQuestion | null>;
   addCustomQuestion: (question: ExamQuestion) => Promise<void>;
@@ -294,6 +333,7 @@ interface AppState {
   focusGraphNode: (nodeId: string | null) => void;
 
   updateSettings: (patch: Partial<Omit<AppSettings, 'id'>>) => Promise<void>;
+  switchApiProfile: (profileId: string) => Promise<void>;
   testConnection: (
     candidate: Pick<AppSettings, 'baseUrl' | 'apiKey' | 'model'>
   ) => Promise<{ ok: boolean; message: string }>;
@@ -390,7 +430,8 @@ function buildClient(settings: AppSettings): LLMClient {
     apiKey: settings.apiKey,
     model: settings.model,
     visionModel: settings.visionModel,
-    privacyRedact: settings.privacyRedact ?? true,
+    // Always keep on-device PII redaction enabled
+    privacyRedact: true,
     temperature: settings.temperature,
     fetchImpl: getPlatformFetch(),
   });
@@ -423,6 +464,508 @@ function createPresetSessionObject(
 }
 
 const deletedHomeConvIds = new Set<string>();
+const homeAbortControllers = new Map<string, AbortController>();
+let teachAbortController: AbortController | null = null;
+
+interface HomeRoutingTurnParams {
+  targetConvId: string;
+  text: string;
+  files: Array<{
+    draft: ParsedDocumentDraft;
+    binaryBlob?: Omit<DocumentBlobRecord, 'documentId'>;
+  }>;
+  images: Array<{
+    fileName: string;
+    dataUrl: string;
+  }>;
+  previousMessages: HomeChatMessage[];
+  updatedConvWithUser: HomeConversation;
+  options?: { webSearch?: boolean };
+}
+
+async function runHomeConversationTurn(
+  get: () => AppState,
+  set: (
+    partial:
+      | AppState
+      | Partial<AppState>
+      | ((state: AppState) => AppState | Partial<AppState>)
+  ) => void,
+  params: HomeRoutingTurnParams
+): Promise<void> {
+  const { targetConvId, text, files, images, previousMessages, updatedConvWithUser, options } =
+    params;
+
+  const controller = new AbortController();
+  homeAbortControllers.set(targetConvId, controller);
+
+  const persistAssistantMsg = async (assistantMsg: HomeChatMessage) => {
+    if (deletedHomeConvIds.has(targetConvId)) return;
+    const latestConv =
+      get().homeConversations.find((c) => c.id === targetConvId) ?? updatedConvWithUser;
+    const finalConv: HomeConversation = {
+      ...latestConv,
+      messages: [...latestConv.messages, assistantMsg],
+      updatedAt: assistantMsg.timestamp,
+    };
+    await db.homeConversations.put(finalConv);
+    set((state) => {
+      if (deletedHomeConvIds.has(targetConvId)) return {};
+      const nextStreaming = { ...state.streamingHomeReplyByConv };
+      delete nextStreaming[targetConvId];
+      return {
+        homeConversations: [
+          finalConv,
+          ...state.homeConversations.filter((c) => c.id !== targetConvId),
+        ],
+        homeMessages:
+          state.activeHomeConversationId === targetConvId ? finalConv.messages : state.homeMessages,
+        streamingHomeReplyByConv: nextStreaming,
+      };
+    });
+    void broadcastCrossWindowSync();
+  };
+
+  try {
+    const stateSnap = get();
+    const isEn = stateSnap.settings.language === 'en';
+
+    // Fast multimodal board/problem capture path when images are attached without documents
+    if (images.length > 0 && files.length === 0) {
+      const lowerText = text.toLowerCase();
+      const matchedCourse =
+        stateSnap.courses.find((c) => lowerText && lowerText.includes(c.name.toLowerCase())) ??
+        stateSnap.courses.find((c) => c.id === stateSnap.activeCourseId) ??
+        stateSnap.courses[0];
+      const targetCourseId = matchedCourse?.id;
+
+      if (targetCourseId) {
+        const isProblem = /题|解|算|证明|错|problem|solve|proof|exercise/i.test(text);
+        const createdCaptures: StudyCapture[] = [];
+        for (const img of images) {
+          if (controller.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+          const cap = await get().captureBoardImage({
+            courseId: targetCourseId,
+            imageDataUrl: img.dataUrl,
+            fileName: img.fileName,
+            kind: isProblem ? 'problem_photo' : 'board_photo',
+            hintText: text || undefined,
+            openInspector: false,
+          });
+          createdCaptures.push(cap);
+        }
+
+        const firstCap = createdCaptures[0];
+        const pendingCount = firstCap?.uncertainDetails?.length ?? firstCap?.uncertainSpans.length ?? 0;
+        const replyLines: string[] = [];
+        if (firstCap) {
+          replyLines.push(`**${firstCap.title}**`);
+          replyLines.push('');
+          replyLines.push(firstCap.extractedMarkdown);
+          if (pendingCount > 0) {
+            replyLines.push('');
+            replyLines.push(
+              isEn
+                ? `${pendingCount} uncertain span(s) flagged for review.`
+                : `已标出 ${pendingCount} 处存疑符号，可点下方核对修正。`
+            );
+          }
+        }
+
+        const actions: HomeRouteActionBadge[] = [];
+        if (firstCap) {
+          actions.push({
+            target: 'capture',
+            label:
+              pendingCount > 0
+                ? isEn
+                  ? `Inspect (${pendingCount})`
+                  : `核对板书 (${pendingCount})`
+                : isEn
+                  ? 'Inspect Board'
+                  : '核对板书',
+            courseId: targetCourseId,
+            captureId: firstCap.id,
+          });
+        }
+        actions.push({
+          target: 'course',
+          label: matchedCourse?.name || (isEn ? 'Course' : '查看课程'),
+          courseId: targetCourseId,
+        });
+
+        const assistantMsg: HomeChatMessage = {
+          id: `hm_a_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          role: 'assistant',
+          content: replyLines.join('\n'),
+          actions,
+          timestamp: Date.now(),
+        };
+        await persistAssistantMsg(assistantMsg);
+        return;
+      }
+    }
+
+    const courseDocs = stateSnap.documents.filter((d) => d.sessionId === '');
+    const searchQuery = [text, ...files.map((f) => f.draft.fileName)].join(' ').trim();
+    const knowledgeHits = searchQuery
+      ? searchKnowledgeBase(
+          searchQuery,
+          {
+            courses: stateSnap.courses,
+            documents: courseDocs.length > 0 ? courseDocs : stateSnap.documents,
+            annotations: stateSnap.annotations,
+            captures: stateSnap.captures,
+            sessions: stateSnap.sessions,
+          },
+          { topK: 4, minScore: 1.05 }
+        )
+      : [];
+
+    const webSearchEnabled = Boolean(options?.webSearch);
+    const nativeProvider = detectNativeWebSearchProvider(stateSnap.settings.baseUrl);
+    const hasCustomSearchKey = Boolean(stateSnap.settings.searchApiKey?.trim());
+    // Run pre-search for DeepSeek (uses official /v1/tools/search), non-native endpoints, Demo mode, or custom search keys
+    const shouldFetchWeb =
+      webSearchEnabled &&
+      Boolean(text) &&
+      (hasCustomSearchKey ||
+        nativeProvider === 'deepseek' ||
+        !nativeProvider ||
+        stateSnap.settings.mode === 'demo');
+
+    const webResults = shouldFetchWeb
+      ? await performWebSearch({
+          query: text,
+          language: stateSnap.settings.language,
+          searchApiKey: stateSnap.settings.searchApiKey,
+          llmBaseUrl: stateSnap.settings.mode === 'live' ? stateSnap.settings.baseUrl : undefined,
+          llmApiKey: stateSnap.settings.mode === 'live' ? stateSnap.settings.apiKey : undefined,
+          preferNativeHttp: isTauriRuntime() || isCapacitorNativeRuntime(),
+          useDevProxy: Boolean(import.meta.env.DEV),
+          fetchImpl: getWebSearchFetch(),
+          limit: 4,
+          signal: controller.signal,
+        })
+      : [];
+
+    if (controller.signal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    // Enable provider-native server-side web search tool when provider supports it and no pre-fetched results already ground the prompt
+    const enableNativeSearchTool =
+      webSearchEnabled &&
+      Boolean(nativeProvider) &&
+      (nativeProvider !== 'deepseek' || webResults.length === 0);
+
+    const router = new StudyRouterEngine(buildClient(stateSnap.settings));
+    const decision = await router.route(
+      {
+        userText: text,
+        language: stateSnap.settings.language,
+        attachedFiles: files.map((f) => ({
+          fileName: f.draft.fileName,
+          fileType: f.draft.fileType,
+          excerpt: f.draft.chunks
+            .slice(0, 2)
+            .map((c) => c.text)
+            .join('\n')
+            .slice(0, 600),
+        })),
+        courses: stateSnap.courses,
+        documents: stateSnap.documents,
+        sessions: stateSnap.sessions.map((s) => ({
+          id: s.id,
+          courseId: s.courseId,
+          title: s.title,
+          masteryScore: s.brain.masteryScore,
+        })),
+        knowledgeHits,
+        webSearch: enableNativeSearchTool,
+        webResults,
+        recentMessages: previousMessages.slice(-4).map((m) => ({
+          role: m.role,
+          content: m.content,
+        })),
+      },
+      {
+        signal: controller.signal,
+        onReplyStream: (partial) => {
+          if (deletedHomeConvIds.has(targetConvId) || controller.signal.aborted) return;
+          set((state) => ({
+            streamingHomeReplyByConv: {
+              ...state.streamingHomeReplyByConv,
+              [targetConvId]: partial,
+            },
+          }));
+        },
+      }
+    );
+
+    // 1. Resolve or create target course (stay on Home until message is rendered)
+    let resolvedCourseId: string | undefined =
+      decision.targetCourseId && get().courses.some((c) => c.id === decision.targetCourseId)
+        ? decision.targetCourseId
+        : undefined;
+
+    if (decision.newCourse?.name) {
+      const prevView = get().activeView;
+      const created = await get().createCourse({
+        name: decision.newCourse.name,
+        code: decision.newCourse.code,
+        category: decision.newCourse.category,
+      });
+      resolvedCourseId = created.id;
+      // Restore whatever view the user is currently on so background chats never hijack navigation
+      set({ activeView: prevView });
+    }
+
+    if (!resolvedCourseId) {
+      resolvedCourseId = get().activeCourseId ?? get().courses[0]?.id;
+    }
+
+    // 2. Import any attached files into the resolved course
+    let importedDocId: string | undefined;
+    if (files.length > 0 && resolvedCourseId) {
+      const imported = await get().addDocumentsToCourse(resolvedCourseId, files);
+      importedDocId = imported[0]?.id;
+    }
+
+    // 2b. Analyze any attached images alongside files
+    let capturedId: string | undefined;
+    if (images.length > 0 && resolvedCourseId) {
+      for (const img of images) {
+        const cap = await get().captureBoardImage({
+          courseId: resolvedCourseId,
+          imageDataUrl: img.dataUrl,
+          fileName: img.fileName,
+          kind: 'board_photo',
+          hintText: text || undefined,
+          openInspector: false,
+        });
+        if (!capturedId) capturedId = cap.id;
+      }
+    }
+
+    // 3. Save quick note if requested
+    if (decision.saveNote && resolvedCourseId) {
+      await get().addQuickNoteCapture({
+        courseId: resolvedCourseId,
+        title: decision.saveNote.title,
+        extractedMarkdown: decision.saveNote.contentMarkdown,
+      });
+    }
+
+    // 4. Prepare route actions & optional auto-navigation target
+    const actions: HomeRouteActionBadge[] = [];
+    let pendingNavigation: (() => void) | null = null;
+
+    if (capturedId) {
+      actions.push({
+        target: 'capture',
+        label: isEn ? 'Inspect Board' : '核对板书',
+        courseId: resolvedCourseId,
+        captureId: capturedId,
+      });
+    }
+
+    const validTargetDocId =
+      importedDocId ??
+      (decision.targetDocumentId && get().documents.some((d) => d.id === decision.targetDocumentId)
+        ? decision.targetDocumentId
+        : undefined);
+
+    const validTargetSessionId =
+      decision.targetSessionId && get().sessions.some((s) => s.id === decision.targetSessionId)
+        ? decision.targetSessionId
+        : undefined;
+
+    if (decision.route === 'reader') {
+      const fallbackCourseDoc = resolvedCourseId
+        ? get().documents.find((d) => d.courseId === resolvedCourseId && d.sessionId === '')?.id
+        : undefined;
+      const docId = validTargetDocId ?? fallbackCourseDoc ?? get().documents[0]?.id;
+      if (docId) {
+        actions.push({
+          target: 'reader',
+          label: decision.actionLabel || (isEn ? 'Open Reader' : '打开精读'),
+          courseId: resolvedCourseId,
+          documentId: docId,
+          location: decision.targetLocation,
+        });
+        if (decision.autoNavigate) {
+          pendingNavigation = () => get().openDocumentInReader(docId, decision.targetLocation);
+        }
+      }
+    } else if (decision.route === 'apprentice') {
+      let sessionId = validTargetSessionId;
+      if (!sessionId) {
+        if (validTargetDocId && resolvedCourseId) {
+          const prevView = get().activeView;
+          const launched = await get().launchApprenticeFromDocument({
+            courseId: resolvedCourseId,
+            documentId: validTargetDocId,
+            focusTitle: decision.apprenticeTopic ?? undefined,
+            location: decision.targetLocation ?? undefined,
+          });
+          sessionId = launched.id;
+          set({ activeView: prevView });
+        } else {
+          const prevView = get().activeView;
+          const created = await get().createFreeTalkSession({
+            courseId: resolvedCourseId,
+            initialMessage: decision.apprenticeStarterMessage ?? undefined,
+          });
+          sessionId = created.id;
+          if (decision.apprenticeTopic && created.title === '自由漫谈') {
+            const renamed: StudySession = {
+              ...created,
+              title: decision.apprenticeTopic,
+              brain: { ...created.brain, subject: decision.apprenticeTopic },
+            };
+            await db.sessions.put(renamed);
+            set((s) => ({
+              sessions: s.sessions.map((item) => (item.id === renamed.id ? renamed : item)),
+            }));
+          }
+          set({ activeView: prevView });
+        }
+      }
+      actions.push({
+        target: 'apprentice',
+        label: decision.actionLabel || (isEn ? 'Teach Student' : '去教小悟'),
+        courseId: resolvedCourseId,
+        sessionId,
+      });
+      if (decision.autoNavigate && sessionId) {
+        const targetId = sessionId;
+        pendingNavigation = () => get().selectSession(targetId);
+      }
+    } else if (decision.route === 'course' && resolvedCourseId) {
+      const cid = resolvedCourseId;
+      actions.push({
+        target: 'course',
+        label: decision.actionLabel || (isEn ? 'View Course' : '查看课程'),
+        courseId: cid,
+      });
+      if (importedDocId) {
+        actions.push({
+          target: 'reader',
+          label: isEn ? 'Open Reader' : '打开精读',
+          courseId: cid,
+          documentId: importedDocId,
+        });
+      }
+      if (decision.autoNavigate) {
+        pendingNavigation = () => get().selectCourse(cid);
+      }
+    } else if (decision.route === 'none' && validTargetDocId && decision.actionLabel) {
+      actions.push({
+        target: 'reader',
+        label: decision.actionLabel,
+        courseId: resolvedCourseId,
+        documentId: validTargetDocId,
+        location: decision.targetLocation,
+      });
+    }
+
+    // Only attach citations explicitly confirmed as relevant by the router LLM (deduped against actions)
+    const actionDocIds = new Set(
+      actions.map((a) => a.documentId).filter((id): id is string => Boolean(id))
+    );
+    const actionSessionIds = new Set(
+      actions.map((a) => a.sessionId).filter((id): id is string => Boolean(id))
+    );
+    const approvedIndices = Array.from(new Set(decision.relevantHitIndices ?? []));
+    const citations = approvedIndices
+      .map((idx) => knowledgeHits[idx - 1])
+      .filter((h): h is NonNullable<typeof h> => Boolean(h && (h.documentId || h.sessionId)))
+      .filter((h) => {
+        if (h.documentId && actionDocIds.has(h.documentId)) return false;
+        if (h.sessionId && actionSessionIds.has(h.sessionId)) return false;
+        return true;
+      })
+      .slice(0, 2)
+      .map((h) => ({
+        title: h.title,
+        courseId: h.courseId,
+        documentId: h.documentId,
+        sessionId: h.sessionId,
+        location: h.location,
+      }));
+
+    // Only attach web sources explicitly confirmed as strongly relevant by the router LLM
+    const approvedWebIndices = Array.from(new Set(decision.relevantWebIndices ?? []));
+    const seenWebUrls = new Set<string>();
+    const webSourcesList: Array<{ title: string; url: string }> = [];
+    for (const idx of approvedWebIndices) {
+      const hit = webResults[idx - 1];
+      if (!hit || !hit.url || seenWebUrls.has(hit.url)) continue;
+      seenWebUrls.add(hit.url);
+      webSourcesList.push({ title: hit.title, url: hit.url });
+      if (webSourcesList.length >= 3) break;
+    }
+    const webSources = webSourcesList.length > 0 ? webSourcesList : undefined;
+
+    const assistantMsg: HomeChatMessage = {
+      id: `hm_a_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      role: 'assistant',
+      content: decision.reply,
+      actions: actions.length > 0 ? actions : undefined,
+      citations: citations.length > 0 ? citations : undefined,
+      webSources,
+      timestamp: Date.now(),
+    };
+
+    await persistAssistantMsg(assistantMsg);
+
+    if (
+      pendingNavigation &&
+      get().activeHomeConversationId === targetConvId &&
+      get().activeView === 'today'
+    ) {
+      const nav = pendingNavigation;
+      window.setTimeout(() => {
+        if (get().activeHomeConversationId === targetConvId) {
+          nav();
+        }
+      }, 280);
+    }
+  } catch (err) {
+    if (isAbortError(err, controller.signal)) {
+      const partial = (get().streamingHomeReplyByConv[targetConvId] ?? '').trim();
+      if (partial && !deletedHomeConvIds.has(targetConvId)) {
+        await persistAssistantMsg({
+          id: `hm_a_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          role: 'assistant',
+          content: partial,
+          timestamp: Date.now(),
+        });
+      }
+      return;
+    }
+    if (get().activeHomeConversationId === targetConvId) {
+      set({
+        errorBanner: `请求失败：${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  } finally {
+    if (homeAbortControllers.get(targetConvId) === controller) {
+      homeAbortControllers.delete(targetConvId);
+    }
+    set((state) => {
+      const nextRouting = { ...state.routingHomeByConv };
+      const nextStreaming = { ...state.streamingHomeReplyByConv };
+      delete nextRouting[targetConvId];
+      delete nextStreaming[targetConvId];
+      return {
+        routingHomeByConv: nextRouting,
+        streamingHomeReplyByConv: nextStreaming,
+      };
+    });
+  }
+}
 
 export const useAppStore = create<AppState>((set, get) => ({
   initialized: false,
@@ -474,6 +1017,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (get().initialized) return;
     const rawSavedSettings = await db.settings.get('default');
     const savedSettings: AppSettings = { ...DEFAULT_SETTINGS, ...rawSavedSettings, id: 'default' };
+    try {
+      window.localStorage.setItem('gf_theme', savedSettings.theme ?? 'light');
+    } catch {
+      // ignore storage errors
+    }
 
     let [
       rawCourses,
@@ -740,6 +1288,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   deleteHomeConversation: async (conversationId) => {
     deletedHomeConvIds.add(conversationId);
+    homeAbortControllers.get(conversationId)?.abort();
+    homeAbortControllers.delete(conversationId);
     await db.homeConversations.delete(conversationId);
     const remaining = get().homeConversations.filter((c) => c.id !== conversationId);
     const wasActive = get().activeHomeConversationId === conversationId;
@@ -799,9 +1349,19 @@ export const useAppStore = create<AppState>((set, get) => ({
         linkedCaptureId: s.linkedCaptureId,
         linkedLocation: s.linkedLocation,
         title: s.title,
+        pinned: s.pinned,
         mode: s.mode,
         presetId: s.presetId,
-        brain: s.brain,
+        brain: includeLargeMedia
+          ? s.brain
+          : {
+              ...s.brain,
+              messages: s.brain.messages.map((m) =>
+                m.images && m.images.some((img) => img.dataUrl.length > 120_000)
+                  ? { ...m, images: undefined }
+                  : m
+              ),
+            },
         questions: s.questions,
         createdAt: s.createdAt,
         updatedAt: s.updatedAt,
@@ -836,6 +1396,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           linkedCaptureId: snap.linkedCaptureId,
           linkedLocation: snap.linkedLocation,
           title: snap.title,
+          pinned: snap.pinned ?? prev?.pinned,
           mode: snap.mode ?? prev?.mode,
           presetId: snap.presetId,
           brain: snap.brain,
@@ -1075,446 +1636,123 @@ export const useAppStore = create<AppState>((set, get) => ({
     }));
     await db.homeConversations.put(updatedConvWithUser);
 
-    const persistAssistantMsg = async (assistantMsg: HomeChatMessage) => {
-      if (deletedHomeConvIds.has(targetConvId)) return;
-      const latestConv =
-        get().homeConversations.find((c) => c.id === targetConvId) ?? updatedConvWithUser;
-      const finalConv: HomeConversation = {
-        ...latestConv,
-        messages: [...latestConv.messages, assistantMsg],
-        updatedAt: assistantMsg.timestamp,
-      };
-      await db.homeConversations.put(finalConv);
-      set((state) => {
-        if (deletedHomeConvIds.has(targetConvId)) return {};
-        const nextStreaming = { ...state.streamingHomeReplyByConv };
-        delete nextStreaming[targetConvId];
-        return {
-          homeConversations: [
-            finalConv,
-            ...state.homeConversations.filter((c) => c.id !== targetConvId),
-          ],
-          homeMessages:
-            state.activeHomeConversationId === targetConvId ? finalConv.messages : state.homeMessages,
-          streamingHomeReplyByConv: nextStreaming,
-        };
-      });
-      void broadcastCrossWindowSync();
+    await runHomeConversationTurn(get, set, {
+      targetConvId,
+      text,
+      files,
+      images,
+      previousMessages,
+      updatedConvWithUser,
+      options,
+    });
+  },
+
+  stopHomeMessage: (conversationId) => {
+    const convId = conversationId ?? get().activeHomeConversationId;
+    if (convId) {
+      homeAbortControllers.get(convId)?.abort();
+    }
+  },
+
+  regenerateHomeMessage: async (conversationId, options) => {
+    const convId = conversationId ?? get().activeHomeConversationId;
+    if (!convId || get().routingHomeByConv[convId]) return;
+    const conv = get().homeConversations.find((c) => c.id === convId);
+    if (!conv) return;
+    let lastUserIdx = -1;
+    for (let i = conv.messages.length - 1; i >= 0; i--) {
+      if (conv.messages[i].role === 'user') {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    if (lastUserIdx < 0) return;
+
+    const lastUserMsg = conv.messages[lastUserIdx];
+    const previousMessages = conv.messages.slice(0, lastUserIdx);
+    const trimmedMessages = conv.messages.slice(0, lastUserIdx + 1);
+    const updatedConvWithUser: HomeConversation = {
+      ...conv,
+      messages: trimmedMessages,
+      updatedAt: Date.now(),
     };
 
-    try {
-      const stateSnap = get();
-      const isEn = stateSnap.settings.language === 'en';
+    set((state) => ({
+      homeConversations: [
+        updatedConvWithUser,
+        ...state.homeConversations.filter((c) => c.id !== convId),
+      ],
+      homeMessages:
+        state.activeHomeConversationId === convId ? trimmedMessages : state.homeMessages,
+      routingHomeByConv: { ...state.routingHomeByConv, [convId]: true },
+      streamingHomeReplyByConv: { ...state.streamingHomeReplyByConv, [convId]: '' },
+      errorBanner: null,
+    }));
+    await db.homeConversations.put(updatedConvWithUser);
 
-      // Fast multimodal board/problem capture path when images are attached without documents
-      if (images.length > 0 && files.length === 0) {
-        const lowerText = text.toLowerCase();
-        const matchedCourse =
-          stateSnap.courses.find((c) => lowerText && lowerText.includes(c.name.toLowerCase())) ??
-          stateSnap.courses.find((c) => c.id === stateSnap.activeCourseId) ??
-          stateSnap.courses[0];
-        const targetCourseId = matchedCourse?.id;
+    await runHomeConversationTurn(get, set, {
+      targetConvId: convId,
+      text: lastUserMsg.content,
+      files: [],
+      images: [],
+      previousMessages,
+      updatedConvWithUser,
+      options,
+    });
+  },
 
-        if (targetCourseId) {
-          const isProblem = /题|解|算|证明|错|problem|solve|proof|exercise/i.test(text);
-          const createdCaptures: StudyCapture[] = [];
-          for (const img of images) {
-            const cap = await get().captureBoardImage({
-              courseId: targetCourseId,
-              imageDataUrl: img.dataUrl,
-              fileName: img.fileName,
-              kind: isProblem ? 'problem_photo' : 'board_photo',
-              hintText: text || undefined,
-              openInspector: false,
-            });
-            createdCaptures.push(cap);
-          }
+  editAndResendHomeMessage: async (messageId, newContent, options) => {
+    const convId = get().activeHomeConversationId;
+    if (!convId || get().routingHomeByConv[convId]) return;
+    const conv = get().homeConversations.find((c) => c.id === convId);
+    if (!conv) return;
+    const msgIdx = conv.messages.findIndex((m) => m.id === messageId && m.role === 'user');
+    if (msgIdx < 0) return;
 
-          const firstCap = createdCaptures[0];
-          const pendingCount = firstCap?.uncertainDetails?.length ?? firstCap?.uncertainSpans.length ?? 0;
-          const replyLines: string[] = [];
-          if (firstCap) {
-            replyLines.push(`**${firstCap.title}**`);
-            replyLines.push('');
-            replyLines.push(firstCap.extractedMarkdown);
-            if (pendingCount > 0) {
-              replyLines.push('');
-              replyLines.push(
-                isEn
-                  ? `${pendingCount} uncertain span(s) flagged for review.`
-                  : `已标出 ${pendingCount} 处存疑符号，可点下方核对修正。`
-              );
-            }
-          }
+    const trimmed = newContent.trim();
+    if (!trimmed) return;
 
-          const actions: HomeRouteActionBadge[] = [];
-          if (firstCap) {
-            actions.push({
-              target: 'capture',
-              label:
-                pendingCount > 0
-                  ? isEn
-                    ? `Inspect (${pendingCount})`
-                    : `核对板书 (${pendingCount})`
-                  : isEn
-                    ? 'Inspect Board'
-                    : '核对板书',
-              courseId: targetCourseId,
-              captureId: firstCap.id,
-            });
-          }
-          actions.push({
-            target: 'course',
-            label: matchedCourse?.name || (isEn ? 'Course' : '查看课程'),
-            courseId: targetCourseId,
-          });
+    const previousMessages = conv.messages.slice(0, msgIdx);
+    const editedUserMsg: HomeChatMessage = {
+      ...conv.messages[msgIdx],
+      content: trimmed,
+      timestamp: Date.now(),
+    };
+    const trimmedMessages = [...previousMessages, editedUserMsg];
+    const isEn = get().settings.language === 'en';
+    const nextTitle =
+      msgIdx === 0
+        ? deriveConversationTitle(trimmed, editedUserMsg.attachments, isEn)
+        : conv.title;
+    const updatedConvWithUser: HomeConversation = {
+      ...conv,
+      title: nextTitle,
+      messages: trimmedMessages,
+      updatedAt: editedUserMsg.timestamp,
+    };
 
-          const assistantMsg: HomeChatMessage = {
-            id: `hm_a_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-            role: 'assistant',
-            content: replyLines.join('\n'),
-            actions,
-            timestamp: Date.now(),
-          };
-          await persistAssistantMsg(assistantMsg);
-          return;
-        }
-      }
+    set((state) => ({
+      homeConversations: [
+        updatedConvWithUser,
+        ...state.homeConversations.filter((c) => c.id !== convId),
+      ],
+      homeMessages:
+        state.activeHomeConversationId === convId ? trimmedMessages : state.homeMessages,
+      routingHomeByConv: { ...state.routingHomeByConv, [convId]: true },
+      streamingHomeReplyByConv: { ...state.streamingHomeReplyByConv, [convId]: '' },
+      errorBanner: null,
+    }));
+    await db.homeConversations.put(updatedConvWithUser);
 
-      const courseDocs = stateSnap.documents.filter((d) => d.sessionId === '');
-      const searchQuery = [text, ...files.map((f) => f.draft.fileName)].join(' ').trim();
-      const knowledgeHits = searchQuery
-        ? searchKnowledgeBase(
-            searchQuery,
-            {
-              courses: stateSnap.courses,
-              documents: courseDocs.length > 0 ? courseDocs : stateSnap.documents,
-              annotations: stateSnap.annotations,
-              captures: stateSnap.captures,
-              sessions: stateSnap.sessions,
-            },
-            { topK: 4, minScore: 1.05 }
-          )
-        : [];
-
-      const webSearchEnabled = Boolean(options?.webSearch);
-      const nativeProvider = detectNativeWebSearchProvider(stateSnap.settings.baseUrl);
-      const hasCustomSearchKey = Boolean(stateSnap.settings.searchApiKey?.trim());
-      // Run pre-search for DeepSeek (uses official /v1/tools/search), non-native endpoints, Demo mode, or custom search keys
-      const shouldFetchWeb =
-        webSearchEnabled &&
-        Boolean(text) &&
-        (hasCustomSearchKey ||
-          nativeProvider === 'deepseek' ||
-          !nativeProvider ||
-          stateSnap.settings.mode === 'demo');
-
-      const webResults = shouldFetchWeb
-        ? await performWebSearch({
-            query: text,
-            language: stateSnap.settings.language,
-            searchApiKey: stateSnap.settings.searchApiKey,
-            llmBaseUrl: stateSnap.settings.mode === 'live' ? stateSnap.settings.baseUrl : undefined,
-            llmApiKey: stateSnap.settings.mode === 'live' ? stateSnap.settings.apiKey : undefined,
-            preferNativeHttp: isTauriRuntime() || isCapacitorNativeRuntime(),
-            useDevProxy: Boolean(import.meta.env.DEV),
-            fetchImpl: getWebSearchFetch(),
-            limit: 4,
-          })
-        : [];
-
-      // Enable provider-native server-side web search tool when provider supports it and no pre-fetched results already ground the prompt
-      const enableNativeSearchTool =
-        webSearchEnabled &&
-        Boolean(nativeProvider) &&
-        (nativeProvider !== 'deepseek' || webResults.length === 0);
-
-      const router = new StudyRouterEngine(buildClient(stateSnap.settings));
-      const decision = await router.route(
-        {
-          userText: text,
-          language: stateSnap.settings.language,
-          attachedFiles: files.map((f) => ({
-            fileName: f.draft.fileName,
-            fileType: f.draft.fileType,
-            excerpt: f.draft.chunks
-              .slice(0, 2)
-              .map((c) => c.text)
-              .join('\n')
-              .slice(0, 600),
-          })),
-          courses: stateSnap.courses,
-          documents: stateSnap.documents,
-          sessions: stateSnap.sessions.map((s) => ({
-            id: s.id,
-            courseId: s.courseId,
-            title: s.title,
-            masteryScore: s.brain.masteryScore,
-          })),
-          knowledgeHits,
-          webSearch: enableNativeSearchTool,
-          webResults,
-          recentMessages: previousMessages.slice(-4).map((m) => ({
-            role: m.role,
-            content: m.content,
-          })),
-        },
-        {
-          onReplyStream: (partial) => {
-            if (deletedHomeConvIds.has(targetConvId)) return;
-            set((state) => ({
-              streamingHomeReplyByConv: {
-                ...state.streamingHomeReplyByConv,
-                [targetConvId]: partial,
-              },
-            }));
-          },
-        }
-      );
-
-      // 1. Resolve or create target course (stay on Home until message is rendered)
-      let resolvedCourseId: string | undefined =
-        decision.targetCourseId && get().courses.some((c) => c.id === decision.targetCourseId)
-          ? decision.targetCourseId
-          : undefined;
-
-      if (decision.newCourse?.name) {
-        const prevView = get().activeView;
-        const created = await get().createCourse({
-          name: decision.newCourse.name,
-          code: decision.newCourse.code,
-          category: decision.newCourse.category,
-        });
-        resolvedCourseId = created.id;
-        // Restore whatever view the user is currently on so background chats never hijack navigation
-        set({ activeView: prevView });
-      }
-
-      if (!resolvedCourseId) {
-        resolvedCourseId = get().activeCourseId ?? get().courses[0]?.id;
-      }
-
-      // 2. Import any attached files into the resolved course
-      let importedDocId: string | undefined;
-      if (files.length > 0 && resolvedCourseId) {
-        const imported = await get().addDocumentsToCourse(resolvedCourseId, files);
-        importedDocId = imported[0]?.id;
-      }
-
-      // 2b. Analyze any attached images alongside files
-      let capturedId: string | undefined;
-      if (images.length > 0 && resolvedCourseId) {
-        for (const img of images) {
-          const cap = await get().captureBoardImage({
-            courseId: resolvedCourseId,
-            imageDataUrl: img.dataUrl,
-            fileName: img.fileName,
-            kind: 'board_photo',
-            hintText: text || undefined,
-            openInspector: false,
-          });
-          if (!capturedId) capturedId = cap.id;
-        }
-      }
-
-      // 3. Save quick note if requested
-      if (decision.saveNote && resolvedCourseId) {
-        await get().addQuickNoteCapture({
-          courseId: resolvedCourseId,
-          title: decision.saveNote.title,
-          extractedMarkdown: decision.saveNote.contentMarkdown,
-        });
-      }
-
-      // 4. Prepare route actions & optional auto-navigation target
-      const actions: HomeRouteActionBadge[] = [];
-      let pendingNavigation: (() => void) | null = null;
-
-      if (capturedId) {
-        actions.push({
-          target: 'capture',
-          label: isEn ? 'Inspect Board' : '核对板书',
-          courseId: resolvedCourseId,
-          captureId: capturedId,
-        });
-      }
-
-      const validTargetDocId =
-        importedDocId ??
-        (decision.targetDocumentId && get().documents.some((d) => d.id === decision.targetDocumentId)
-          ? decision.targetDocumentId
-          : undefined);
-
-      const validTargetSessionId =
-        decision.targetSessionId && get().sessions.some((s) => s.id === decision.targetSessionId)
-          ? decision.targetSessionId
-          : undefined;
-
-      if (decision.route === 'reader') {
-        const fallbackCourseDoc = resolvedCourseId
-          ? get().documents.find((d) => d.courseId === resolvedCourseId && d.sessionId === '')?.id
-          : undefined;
-        const docId = validTargetDocId ?? fallbackCourseDoc ?? get().documents[0]?.id;
-        if (docId) {
-          actions.push({
-            target: 'reader',
-            label: decision.actionLabel || (isEn ? 'Open Reader' : '打开精读'),
-            courseId: resolvedCourseId,
-            documentId: docId,
-            location: decision.targetLocation,
-          });
-          if (decision.autoNavigate) {
-            pendingNavigation = () => get().openDocumentInReader(docId, decision.targetLocation);
-          }
-        }
-      } else if (decision.route === 'apprentice') {
-        let sessionId = validTargetSessionId;
-        if (!sessionId) {
-          if (validTargetDocId && resolvedCourseId) {
-            const prevView = get().activeView;
-            const launched = await get().launchApprenticeFromDocument({
-              courseId: resolvedCourseId,
-              documentId: validTargetDocId,
-              focusTitle: decision.apprenticeTopic ?? undefined,
-              location: decision.targetLocation ?? undefined,
-            });
-            sessionId = launched.id;
-            set({ activeView: prevView });
-          } else {
-            const prevView = get().activeView;
-            const created = await get().createFreeTalkSession({
-              courseId: resolvedCourseId,
-              initialMessage: decision.apprenticeStarterMessage ?? undefined,
-            });
-            sessionId = created.id;
-            if (decision.apprenticeTopic && created.title === '自由漫谈') {
-              const renamed: StudySession = {
-                ...created,
-                title: decision.apprenticeTopic,
-                brain: { ...created.brain, subject: decision.apprenticeTopic },
-              };
-              await db.sessions.put(renamed);
-              set((s) => ({
-                sessions: s.sessions.map((item) => (item.id === renamed.id ? renamed : item)),
-              }));
-            }
-            set({ activeView: prevView });
-          }
-        }
-        actions.push({
-          target: 'apprentice',
-          label: decision.actionLabel || (isEn ? 'Teach Student' : '去教小悟'),
-          courseId: resolvedCourseId,
-          sessionId,
-        });
-        if (decision.autoNavigate && sessionId) {
-          const targetId = sessionId;
-          pendingNavigation = () => get().selectSession(targetId);
-        }
-      } else if (decision.route === 'course' && resolvedCourseId) {
-        const cid = resolvedCourseId;
-        actions.push({
-          target: 'course',
-          label: decision.actionLabel || (isEn ? 'View Course' : '查看课程'),
-          courseId: cid,
-        });
-        if (importedDocId) {
-          actions.push({
-            target: 'reader',
-            label: isEn ? 'Open Reader' : '打开精读',
-            courseId: cid,
-            documentId: importedDocId,
-          });
-        }
-        if (decision.autoNavigate) {
-          pendingNavigation = () => get().selectCourse(cid);
-        }
-      } else if (decision.route === 'none' && validTargetDocId && decision.actionLabel) {
-        actions.push({
-          target: 'reader',
-          label: decision.actionLabel,
-          courseId: resolvedCourseId,
-          documentId: validTargetDocId,
-          location: decision.targetLocation,
-        });
-      }
-
-      // Only attach citations explicitly confirmed as relevant by the router LLM (deduped against actions)
-      const actionDocIds = new Set(
-        actions.map((a) => a.documentId).filter((id): id is string => Boolean(id))
-      );
-      const actionSessionIds = new Set(
-        actions.map((a) => a.sessionId).filter((id): id is string => Boolean(id))
-      );
-      const approvedIndices = Array.from(new Set(decision.relevantHitIndices ?? []));
-      const citations = approvedIndices
-        .map((idx) => knowledgeHits[idx - 1])
-        .filter((h): h is NonNullable<typeof h> => Boolean(h && (h.documentId || h.sessionId)))
-        .filter((h) => {
-          if (h.documentId && actionDocIds.has(h.documentId)) return false;
-          if (h.sessionId && actionSessionIds.has(h.sessionId)) return false;
-          return true;
-        })
-        .slice(0, 2)
-        .map((h) => ({
-          title: h.title,
-          courseId: h.courseId,
-          documentId: h.documentId,
-          sessionId: h.sessionId,
-          location: h.location,
-        }));
-
-      // Only attach web sources explicitly confirmed as strongly relevant by the router LLM
-      const approvedWebIndices = Array.from(new Set(decision.relevantWebIndices ?? []));
-      const seenWebUrls = new Set<string>();
-      const webSourcesList: Array<{ title: string; url: string }> = [];
-      for (const idx of approvedWebIndices) {
-        const hit = webResults[idx - 1];
-        if (!hit || !hit.url || seenWebUrls.has(hit.url)) continue;
-        seenWebUrls.add(hit.url);
-        webSourcesList.push({ title: hit.title, url: hit.url });
-        if (webSourcesList.length >= 3) break;
-      }
-      const webSources = webSourcesList.length > 0 ? webSourcesList : undefined;
-
-      const assistantMsg: HomeChatMessage = {
-        id: `hm_a_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-        role: 'assistant',
-        content: decision.reply,
-        actions: actions.length > 0 ? actions : undefined,
-        citations: citations.length > 0 ? citations : undefined,
-        webSources,
-        timestamp: Date.now(),
-      };
-
-      await persistAssistantMsg(assistantMsg);
-
-      if (pendingNavigation && get().activeHomeConversationId === targetConvId && get().activeView === 'today') {
-        const nav = pendingNavigation;
-        window.setTimeout(() => {
-          if (get().activeHomeConversationId === targetConvId) {
-            nav();
-          }
-        }, 280);
-      }
-    } catch (err) {
-      if (get().activeHomeConversationId === targetConvId) {
-        set({
-          errorBanner: `请求失败：${err instanceof Error ? err.message : String(err)}`,
-        });
-      }
-    } finally {
-      set((state) => {
-        const nextRouting = { ...state.routingHomeByConv };
-        const nextStreaming = { ...state.streamingHomeReplyByConv };
-        delete nextRouting[targetConvId];
-        delete nextStreaming[targetConvId];
-        return {
-          routingHomeByConv: nextRouting,
-          streamingHomeReplyByConv: nextStreaming,
-        };
-      });
-    }
+    await runHomeConversationTurn(get, set, {
+      targetConvId: convId,
+      text: trimmed,
+      files: [],
+      images: [],
+      previousMessages,
+      updatedConvWithUser,
+      options,
+    });
   },
 
   selectCourse: (courseId) => {
@@ -2049,6 +2287,27 @@ export const useAppStore = create<AppState>((set, get) => ({
     void broadcastCrossWindowSync();
   },
 
+  addReviewCardFromChat: async ({ courseId, frontPrompt, backReference, sourceLocation }) => {
+    const now = Date.now();
+    const isEn = get().settings.language === 'en';
+    const card = createReviewCard({
+      courseId,
+      sourceType: 'capture',
+      sourceId: `chat_${now}`,
+      frontPrompt,
+      backReference,
+      sourceLocation: sourceLocation || (isEn ? 'AI Chat' : 'AI 对话'),
+      dueNow: false,
+      now,
+    });
+    await db.reviewCards.put(card);
+    set((state) => ({
+      reviewCards: [...state.reviewCards, card].sort((a, b) => a.nextReviewAt - b.nextReviewAt),
+    }));
+    void broadcastCrossWindowSync();
+    return card;
+  },
+
   launchApprenticeFromDocument: async ({
     courseId,
     documentId,
@@ -2523,13 +2782,138 @@ export const useAppStore = create<AppState>((set, get) => ({
     void broadcastCrossWindowSync();
   },
 
-  sendTeaching: async (rawText) => {
-    const text = rawText.trim();
-    const active = get().sessions.find((s) => s.id === get().activeSessionId);
-    if (!text || !active || get().isTeaching) return;
+  togglePinSession: async (sessionId) => {
+    const target = get().sessions.find((s) => s.id === sessionId);
+    if (!target) return;
+    const updated: StudySession = { ...target, pinned: !target.pinned };
+    await db.sessions.put(updated);
+    set((state) => ({
+      sessions: state.sessions.map((s) => (s.id === sessionId ? updated : s)),
+    }));
+    void broadcastCrossWindowSync();
+  },
 
+  renameSession: async (sessionId, title) => {
+    const clean = title.trim();
+    if (!clean) return;
+    const target = get().sessions.find((s) => s.id === sessionId);
+    if (!target) return;
+    const updated: StudySession = {
+      ...target,
+      title: clean,
+      brain: { ...target.brain, subject: clean },
+      updatedAt: Date.now(),
+    };
+    await db.sessions.put(updated);
+    set((state) => ({
+      sessions: state.sessions.map((s) => (s.id === sessionId ? updated : s)),
+    }));
+    void broadcastCrossWindowSync();
+  },
+
+  setSessionCourse: async (sessionId, courseId) => {
+    const target = get().sessions.find((s) => s.id === sessionId);
+    if (!target) return;
+    const updated: StudySession = {
+      ...target,
+      courseId,
+      updatedAt: Date.now(),
+    };
+    await db.sessions.put(updated);
+    set((state) => ({
+      sessions: state.sessions.map((s) => (s.id === sessionId ? updated : s)),
+    }));
+    void broadcastCrossWindowSync();
+  },
+
+  updateBrainConcept: async (sessionId, conceptId, patch) => {
+    const target = get().sessions.find((s) => s.id === sessionId);
+    if (!target) return;
+    const nextBrain = updateConceptInBrain(target.brain, conceptId, patch);
+    if (nextBrain === target.brain) return;
+    const updated: StudySession = {
+      ...target,
+      brain: nextBrain,
+      updatedAt: Date.now(),
+    };
+    await db.sessions.put(updated);
+    set((state) => ({
+      sessions: state.sessions.map((s) => (s.id === sessionId ? updated : s)),
+      activeBlamedConceptIds:
+        patch.status && patch.status !== 'flawed'
+          ? state.activeBlamedConceptIds.filter((id) => id !== conceptId)
+          : state.activeBlamedConceptIds,
+    }));
+    void broadcastCrossWindowSync();
+  },
+
+  deleteBrainConcept: async (sessionId, conceptId) => {
+    const target = get().sessions.find((s) => s.id === sessionId);
+    if (!target) return;
+    const nextBrain = deleteConceptFromBrain(target.brain, conceptId);
+    if (nextBrain === target.brain) return;
+    const updated: StudySession = {
+      ...target,
+      brain: nextBrain,
+      updatedAt: Date.now(),
+    };
+    await db.sessions.put(updated);
+    set((state) => ({
+      sessions: state.sessions.map((s) => (s.id === sessionId ? updated : s)),
+      activeBlamedConceptIds: state.activeBlamedConceptIds.filter((id) => id !== conceptId),
+      highlightedNodeId: state.highlightedNodeId === conceptId ? null : state.highlightedNodeId,
+    }));
+    void broadcastCrossWindowSync();
+  },
+
+  updateBrainRule: async (sessionId, ruleId, patch) => {
+    const target = get().sessions.find((s) => s.id === sessionId);
+    if (!target) return;
+    const nextBrain = updateRuleInBrain(target.brain, ruleId, patch);
+    if (nextBrain === target.brain) return;
+    const updated: StudySession = {
+      ...target,
+      brain: nextBrain,
+      updatedAt: Date.now(),
+    };
+    await db.sessions.put(updated);
+    set((state) => ({
+      sessions: state.sessions.map((s) => (s.id === sessionId ? updated : s)),
+    }));
+    void broadcastCrossWindowSync();
+  },
+
+  deleteBrainRule: async (sessionId, ruleId) => {
+    const target = get().sessions.find((s) => s.id === sessionId);
+    if (!target) return;
+    const nextBrain = deleteRuleFromBrain(target.brain, ruleId);
+    if (nextBrain === target.brain) return;
+    const updated: StudySession = {
+      ...target,
+      brain: nextBrain,
+      updatedAt: Date.now(),
+    };
+    await db.sessions.put(updated);
+    set((state) => ({
+      sessions: state.sessions.map((s) => (s.id === sessionId ? updated : s)),
+      activeBlamedRuleIds: state.activeBlamedRuleIds.filter((id) => id !== ruleId),
+      highlightedNodeId: state.highlightedNodeId === ruleId ? null : state.highlightedNodeId,
+    }));
+    void broadcastCrossWindowSync();
+  },
+
+  sendTeaching: async (rawText, images = []) => {
+    const text = rawText.trim();
+    const validImages = images.length > 0 ? images : undefined;
+    const active = get().sessions.find((s) => s.id === get().activeSessionId);
+    if ((!text && !validImages) || !active || get().isTeaching) return;
+
+    const effectiveText =
+      text || (get().settings.language === 'en' ? '(Attached image)' : '（附带讲解图片）');
     const originalBrain = active.brain;
-    const optimisticStep = appendMessage(originalBrain, 'student', text);
+    const optimisticStep = appendMessage(originalBrain, 'student', effectiveText, Date.now(), undefined, {
+      images: validImages,
+    });
     const optimisticSession: StudySession = {
       ...active,
       brain: optimisticStep.brain,
@@ -2545,10 +2929,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       sessions: state.sessions.map((s) => (s.id === active.id ? optimisticSession : s)),
     }));
 
+    const controller = new AbortController();
+    teachAbortController = controller;
     try {
       const engine = new ApprenticeEngine(buildClient(get().settings));
-      const res = await engine.teach(originalBrain, text, {
-        onReplyStream: (partial) => set({ streamingTeachingReply: partial }),
+      const res = await engine.teach(originalBrain, effectiveText, {
+        signal: controller.signal,
+        images: validImages,
+        onReplyStream: (partial) => {
+          if (!controller.signal.aborted) {
+            set({ streamingTeachingReply: partial });
+          }
+        },
       });
       const nextTitle =
         res.brain.sessionMode === 'freetalk' &&
@@ -2580,14 +2972,28 @@ export const useAppStore = create<AppState>((set, get) => ({
       }));
       void broadcastCrossWindowSync();
     } catch (err) {
-      set((state) => ({
-        sessions: state.sessions.map((s) => (s.id === active.id ? active : s)),
-        draftTeachingText: text,
-        errorBanner: `授课请求失败：${err instanceof Error ? err.message : String(err)}`,
-      }));
+      if (isAbortError(err, controller.signal)) {
+        set((state) => ({
+          sessions: state.sessions.map((s) => (s.id === active.id ? active : s)),
+          draftTeachingText: text,
+        }));
+      } else {
+        set((state) => ({
+          sessions: state.sessions.map((s) => (s.id === active.id ? active : s)),
+          draftTeachingText: text,
+          errorBanner: `授课请求失败：${err instanceof Error ? err.message : String(err)}`,
+        }));
+      }
     } finally {
+      if (teachAbortController === controller) {
+        teachAbortController = null;
+      }
       set({ isTeaching: false, streamingTeachingReply: '' });
     }
+  },
+
+  stopTeaching: () => {
+    teachAbortController?.abort();
   },
 
   runExam: async (question) => {
@@ -2754,6 +3160,31 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   updateSettings: async (patch) => {
     const next: AppSettings = { ...get().settings, ...patch, id: 'default' };
+    try {
+      window.localStorage.setItem('gf_theme', next.theme ?? 'light');
+    } catch {
+      // ignore storage errors
+    }
+    await db.settings.put(next);
+    set({ settings: next, errorBanner: null });
+    void broadcastCrossWindowSync();
+  },
+
+  switchApiProfile: async (profileId) => {
+    const current = get().settings;
+    const profile = current.apiProfiles?.find((p) => p.id === profileId);
+    if (!profile) return;
+    const next: AppSettings = {
+      ...current,
+      id: 'default',
+      mode: 'live',
+      activeApiProfileId: profile.id,
+      baseUrl: profile.baseUrl,
+      apiKey: profile.apiKey,
+      model: profile.model,
+      visionModel: profile.visionModel ?? '',
+      searchApiKey: profile.searchApiKey ?? '',
+    };
     await db.settings.put(next);
     set({ settings: next, errorBanner: null });
     void broadcastCrossWindowSync();
