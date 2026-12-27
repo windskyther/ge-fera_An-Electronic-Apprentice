@@ -10,12 +10,14 @@ import {
   FileText,
   FolderKanban,
   Home,
+  Layers,
   LayoutGrid,
   Loader2,
   Maximize2,
   MessageCircle,
   MessageSquare,
   Minimize2,
+  MoreHorizontal,
   Network,
   PanelLeft,
   Pencil,
@@ -57,6 +59,7 @@ import { NewSessionModal } from './components/Modals/NewSessionModal.js';
 import { ResetBrainModal } from './components/Modals/ResetBrainModal.js';
 import { SettingsModal } from './components/Modals/SettingsModal.js';
 import { ReaderWorkspace } from './components/ReaderWorkspace/ReaderWorkspace.js';
+import { ReviewCenterDrawer } from './components/Review/ReviewCenterDrawer.js';
 import { QuickSearchModal } from './components/Search/QuickSearchModal.js';
 import { StudioModal } from './components/Studio/StudioModal.js';
 import { SyncRelayModal } from './components/Sync/SyncRelayModal.js';
@@ -71,6 +74,7 @@ import { useI18n } from './i18n/index.js';
 import { useMobileComposerLift } from './hooks/useMobileComposerLift.js';
 import { PRESET_SCENARIOS } from './presets/index.js';
 import { useAppStore, type AppView } from './store/useAppStore.js';
+import type { HomeConversation } from './store/db.js';
 
 const DEFAULT_BRAIN_WIDTH = 420;
 const MIN_BRAIN_WIDTH = 280;
@@ -139,6 +143,7 @@ export default function App() {
     isExtractingOutline,
     isAssistingReader,
     routingHomeByConv,
+    homeRoutingStageByConv,
     streamingHomeReplyByConv,
     isAnalyzingCapture,
     streamingTeachingReply,
@@ -193,6 +198,7 @@ export default function App() {
     deleteCapture,
     gradeReviewCard,
     dismissReviewCard,
+    deleteReviewCard,
     addReviewCardFromChat,
     launchApprenticeFromDocument,
     selectSession,
@@ -228,11 +234,25 @@ export default function App() {
     testConnection,
     exportActiveSessionJson,
     importSessionJson,
+    getStorageBreakdown,
+    exportFullWorkspaceJson,
+    importFullWorkspaceJson,
   } = useAppStore();
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [chatHistoryOpen, setChatHistoryOpen] = useState(false);
   const chatHoverTimerRef = useRef<number | null>(null);
+  const [chatActionMenu, setChatActionMenu] = useState<{
+    convId: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const [renamingHomeConvId, setRenamingHomeConvId] = useState<string | null>(null);
+  const [renamingHomeConvTitle, setRenamingHomeConvTitle] = useState('');
+  const chatActionMenuRef = useRef<HTMLDivElement | null>(null);
+  const cancelHomeRenameRef = useRef(false);
+  const chatDrawerLockRef = useRef(false);
+  chatDrawerLockRef.current = Boolean(chatActionMenu || renamingHomeConvId);
   const [brainPanelOpen, setBrainPanelOpen] = useState(false);
   const [userToggledBrain, setUserToggledBrain] = useState(false);
   const [brainWidth, setBrainWidth] = useState<number>(loadInitialBrainWidth);
@@ -258,8 +278,16 @@ export default function App() {
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [studioModalOpen, setStudioModalOpen] = useState(false);
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  const [reviewCenterOpen, setReviewCenterOpen] = useState(false);
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
   const [renamingSessionTitle, setRenamingSessionTitle] = useState('');
+  const [sessionActionMenu, setSessionActionMenu] = useState<{
+    sessionId: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const sessionActionMenuRef = useRef<HTMLDivElement | null>(null);
+  const cancelSessionRenameRef = useRef(false);
   const [sessionCourseMenuOpen, setSessionCourseMenuOpen] = useState(false);
   const sessionCourseMenuRef = useRef<HTMLDivElement | null>(null);
   const [importStatus, setImportStatus] = useState<string | null>(null);
@@ -333,6 +361,7 @@ export default function App() {
   };
 
   const scheduleCloseChatHistory = () => {
+    if (chatDrawerLockRef.current) return;
     if (chatHoverTimerRef.current !== null) {
       window.clearTimeout(chatHoverTimerRef.current);
     }
@@ -347,8 +376,60 @@ export default function App() {
       window.clearTimeout(chatHoverTimerRef.current);
       chatHoverTimerRef.current = null;
     }
+    setChatActionMenu(null);
+    setRenamingHomeConvId(null);
     setChatHistoryOpen(false);
   };
+
+  useEffect(() => {
+    if (!chatActionMenu) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-chat-menu-trigger]')) return;
+      if (chatActionMenuRef.current?.contains(target)) return;
+      setChatActionMenu(null);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setChatActionMenu(null);
+    };
+    const handleScroll = () => setChatActionMenu(null);
+    document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('scroll', handleScroll, true);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('scroll', handleScroll, true);
+    };
+  }, [chatActionMenu]);
+
+  useEffect(() => {
+    if (!sidebarOpen || activeView !== 'apprentice') {
+      setSessionActionMenu(null);
+    }
+  }, [sidebarOpen, activeView]);
+
+  useEffect(() => {
+    if (!sessionActionMenu) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-session-menu-trigger]')) return;
+      if (sessionActionMenuRef.current?.contains(target)) return;
+      setSessionActionMenu(null);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSessionActionMenu(null);
+    };
+    const handleScroll = () => setSessionActionMenu(null);
+    document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('scroll', handleScroll, true);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('scroll', handleScroll, true);
+    };
+  }, [sessionActionMenu]);
 
   useEffect(() => {
     if (activeView !== 'today') {
@@ -726,6 +807,114 @@ export default function App() {
     const dismissedSet = new Set(dismissedReviewIds);
     return reviewCards.filter((c) => isCardDue(c) && !dismissedSet.has(c.id)).length;
   }, [reviewCards, dismissedReviewIds]);
+
+  const pinnedHomeConversations = useMemo(
+    () => homeConversations.filter((c) => Boolean(c.pinned)),
+    [homeConversations]
+  );
+  const regularHomeConversations = useMemo(
+    () => homeConversations.filter((c) => !c.pinned),
+    [homeConversations]
+  );
+
+  const renderDesktopChatRow = (conv: HomeConversation) => {
+    const active = conv.id === activeHomeConversationId && activeView === 'today';
+    const isConvStreaming = Boolean(routingHomeByConv[conv.id]);
+    const isRenaming = renamingHomeConvId === conv.id;
+    const menuOpen = chatActionMenu?.convId === conv.id;
+    return (
+      <div
+        key={conv.id}
+        onClick={() => {
+          if (isRenaming) return;
+          selectHomeConversation(conv.id);
+          closeChatHistoryNow();
+        }}
+        className={`group flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left transition-colors cursor-pointer ${
+          active
+            ? 'bg-white text-[#1c1917] copilot-card-shadow'
+            : 'text-[#57534e] hover:bg-[#efeae4] hover:text-[#1c1917]'
+        }`}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          {isRenaming ? (
+            <input
+              type="text"
+              autoFocus
+              value={renamingHomeConvTitle}
+              onClick={(e) => e.stopPropagation()}
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => setRenamingHomeConvTitle(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  const next = renamingHomeConvTitle.trim();
+                  setRenamingHomeConvId(null);
+                  if (next && next !== conv.title) void renameHomeConversation(conv.id, next);
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  cancelHomeRenameRef.current = true;
+                  setRenamingHomeConvId(null);
+                }
+              }}
+              onBlur={() => {
+                if (cancelHomeRenameRef.current) {
+                  cancelHomeRenameRef.current = false;
+                  return;
+                }
+                const next = renamingHomeConvTitle.trim();
+                setRenamingHomeConvId(null);
+                if (next && next !== conv.title) void renameHomeConversation(conv.id, next);
+              }}
+              className="w-full rounded-md border border-[#1c1917] bg-[#faf6f2] px-1.5 py-0.5 text-xs font-medium text-[#1c1917] focus:outline-none"
+            />
+          ) : (
+            <>
+              {isConvStreaming && (
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-teal-600 animate-pulse" />
+              )}
+              {conv.pinned && <Pin className="h-2.5 w-2.5 shrink-0 text-amber-600" />}
+              <span className="min-w-0 flex-1 truncate text-xs font-medium">{conv.title}</span>
+            </>
+          )}
+        </div>
+        {!isRenaming && (
+          <button
+            type="button"
+            data-chat-menu-trigger={conv.id}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (chatActionMenu?.convId === conv.id) {
+                setChatActionMenu(null);
+                return;
+              }
+              const rect = e.currentTarget.getBoundingClientRect();
+              const menuWidth = 148;
+              const menuHeight = 128;
+              const left = Math.max(
+                70,
+                Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 12)
+              );
+              const top =
+                rect.bottom + menuHeight + 8 > window.innerHeight
+                  ? Math.max(12, rect.top - menuHeight - 4)
+                  : rect.bottom + 4;
+              setChatActionMenu({ convId: conv.id, top, left });
+            }}
+            title={t.homeChatMoreActions}
+            aria-label={t.homeChatMoreActions}
+            className={`shrink-0 rounded p-1 transition-all duration-150 cursor-pointer ${
+              menuOpen
+                ? 'bg-[#e8e1da] text-[#1c1917] opacity-100'
+                : 'text-[#9b938b] opacity-0 group-hover:opacity-100 hover:bg-[#e8e1da] hover:text-[#1c1917]'
+            }`}
+          >
+            <MoreHorizontal className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+    );
+  };
 
   const currentHandoff = useMemo<HandoffStatePayload>(() => {
     const handoffView: HandoffStatePayload['activeView'] =
@@ -1143,6 +1332,19 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => setReviewCenterOpen(true)}
+            title={t.reviewCenterTitle}
+            aria-label={t.reviewCenterTitle}
+            className="relative flex h-9 w-9 items-center justify-center rounded-xl text-[#6e6760] transition-all duration-200 hover:bg-[#e8e1da] hover:text-[#1c1917] active:scale-95 cursor-pointer"
+          >
+            <Layers className="h-[17px] w-[17px]" strokeWidth={1.75} />
+            {dueReviewCount > 0 && (
+              <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-amber-500" />
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => setStudioModalOpen(true)}
             title={t.studioTitle}
             className="flex h-9 w-9 items-center justify-center rounded-xl text-[#6e6760] transition-all duration-200 hover:bg-[#e8e1da] hover:text-[#1c1917] active:scale-95 cursor-pointer"
@@ -1260,46 +1462,133 @@ export default function App() {
             <div className="px-3 py-8 text-center text-xs text-[#9b938b]">
               {t.homeChatsEmpty}
             </div>
-          ) : (
-            homeConversations.map((conv) => {
-              const active = conv.id === activeHomeConversationId && activeView === 'today';
-              const isConvStreaming = Boolean(routingHomeByConv[conv.id]);
-              return (
-                <div
-                  key={conv.id}
-                  onClick={() => {
-                    selectHomeConversation(conv.id);
-                    closeChatHistoryNow();
-                  }}
-                  className={`group flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-white text-[#1c1917] copilot-card-shadow'
-                      : 'text-[#57534e] hover:bg-[#efeae4] hover:text-[#1c1917]'
-                  }`}
-                >
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
-                    {isConvStreaming && (
-                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-teal-600 animate-pulse" />
-                    )}
-                    <span className="min-w-0 flex-1 truncate text-xs font-medium">{conv.title}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void deleteHomeConversation(conv.id);
-                    }}
-                    title={t.homeDeleteChat}
-                    className="rounded p-1 text-[#9b938b] opacity-0 transition-opacity duration-150 group-hover:opacity-100 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+          ) : pinnedHomeConversations.length > 0 ? (
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <div className="px-3 pt-1 pb-0.5 text-[10.5px] font-semibold text-[#9b938b]">
+                  {t.mobilePinnedTitle}
                 </div>
-              );
-            })
+                {pinnedHomeConversations.map(renderDesktopChatRow)}
+              </div>
+              {regularHomeConversations.length > 0 && (
+                <div className="space-y-1">
+                  <div className="px-3 pt-1 pb-0.5 text-[10.5px] font-semibold text-[#9b938b]">
+                    {t.homeChatsTitle}
+                  </div>
+                  {regularHomeConversations.map(renderDesktopChatRow)}
+                </div>
+              )}
+            </div>
+          ) : (
+            regularHomeConversations.map(renderDesktopChatRow)
           )}
         </div>
       </aside>
+
+      {/* Desktop Chat History Floating Secondary Menu (outside transformed aside) */}
+      {(() => {
+        if (!chatActionMenu || !chatHistoryOpen || activeView !== 'today') return null;
+        const menuConv = homeConversations.find((c) => c.id === chatActionMenu.convId);
+        if (!menuConv) return null;
+        return (
+          <div
+            ref={chatActionMenuRef}
+            onMouseEnter={openChatHistory}
+            onMouseLeave={scheduleCloseChatHistory}
+            style={{ top: chatActionMenu.top, left: chatActionMenu.left }}
+            className="animate-ea-fade-in fixed z-[45] hidden w-[148px] overflow-hidden rounded-xl border border-[#e7e0d9] bg-white py-1 shadow-xl md:block"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                void togglePinHomeConversation(menuConv.id);
+                setChatActionMenu(null);
+              }}
+              className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-[#1c1917] transition-colors hover:bg-[#f5f0eb] cursor-pointer"
+            >
+              <Pin className="h-3.5 w-3.5 text-[#57534e]" />
+              <span>{menuConv.pinned ? t.mobileUnpinChat : t.mobilePinChat}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                cancelHomeRenameRef.current = false;
+                setRenamingHomeConvId(menuConv.id);
+                setRenamingHomeConvTitle(menuConv.title);
+                setChatActionMenu(null);
+                openChatHistory();
+              }}
+              className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-[#1c1917] transition-colors hover:bg-[#f5f0eb] cursor-pointer"
+            >
+              <Pencil className="h-3.5 w-3.5 text-[#57534e]" />
+              <span>{t.mobileRenameChat}</span>
+            </button>
+            <div className="my-1 h-px bg-[#efeae4]" />
+            <button
+              type="button"
+              onClick={() => {
+                void deleteHomeConversation(menuConv.id);
+                setChatActionMenu(null);
+              }}
+              className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-rose-600 transition-colors hover:bg-rose-50 cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>{t.homeDeleteChat}</span>
+            </button>
+          </div>
+        );
+      })()}
+
+      {/* XiaoWu Topics Floating Secondary Menu (outside transformed aside & stageViews) */}
+      {(() => {
+        if (!sessionActionMenu || !sidebarOpen || activeView !== 'apprentice') return null;
+        const menuSession = sessions.find((s) => s.id === sessionActionMenu.sessionId);
+        if (!menuSession) return null;
+        return (
+          <div
+            ref={sessionActionMenuRef}
+            style={{ top: sessionActionMenu.top, left: sessionActionMenu.left }}
+            className="animate-ea-fade-in fixed z-[60] w-[148px] overflow-hidden rounded-xl border border-[#e7e0d9] bg-white py-1 shadow-xl"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                void togglePinSession(menuSession.id);
+                setSessionActionMenu(null);
+              }}
+              className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-[#1c1917] transition-colors hover:bg-[#f5f0eb] cursor-pointer"
+            >
+              <Pin className="h-3.5 w-3.5 text-[#57534e]" />
+              <span>{menuSession.pinned ? t.sessionUnpin : t.sessionPin}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                cancelSessionRenameRef.current = false;
+                setRenamingSessionId(menuSession.id);
+                setRenamingSessionTitle(menuSession.title);
+                setSessionActionMenu(null);
+              }}
+              className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-[#1c1917] transition-colors hover:bg-[#f5f0eb] cursor-pointer"
+            >
+              <Pencil className="h-3.5 w-3.5 text-[#57534e]" />
+              <span>{t.sessionRename}</span>
+            </button>
+            <div className="my-1 h-px bg-[#efeae4]" />
+            <button
+              type="button"
+              onClick={() => {
+                void deleteSession(menuSession.id);
+                setSessionActionMenu(null);
+              }}
+              className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-rose-600 transition-colors hover:bg-rose-50 cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>{t.deleteTopic}</span>
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Main Content Stage */}
       <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
@@ -1363,6 +1652,11 @@ export default function App() {
                   isRouting={Boolean(
                     activeHomeConversationId && routingHomeByConv[activeHomeConversationId]
                   )}
+                  routingStage={
+                    activeHomeConversationId
+                      ? homeRoutingStageByConv[activeHomeConversationId]
+                      : undefined
+                  }
                   streamingReply={
                     activeHomeConversationId
                       ? streamingHomeReplyByConv[activeHomeConversationId] ?? ''
@@ -1627,19 +1921,25 @@ export default function App() {
                                   autoFocus
                                   value={renamingSessionTitle}
                                   onClick={(e) => e.stopPropagation()}
+                                  onFocus={(e) => e.currentTarget.select()}
                                   onChange={(e) => setRenamingSessionTitle(e.target.value)}
                                   onKeyDown={(e) => {
                                     if (e.key === 'Enter') {
                                       e.preventDefault();
                                       const next = renamingSessionTitle.trim();
                                       setRenamingSessionId(null);
-                                      if (next) void renameSession(s.id, next);
+                                      if (next && next !== s.title) void renameSession(s.id, next);
                                     } else if (e.key === 'Escape') {
                                       e.preventDefault();
+                                      cancelSessionRenameRef.current = true;
                                       setRenamingSessionId(null);
                                     }
                                   }}
                                   onBlur={() => {
+                                    if (cancelSessionRenameRef.current) {
+                                      cancelSessionRenameRef.current = false;
+                                      return;
+                                    }
                                     const next = renamingSessionTitle.trim();
                                     setRenamingSessionId(null);
                                     if (next && next !== s.title) void renameSession(s.id, next);
@@ -1677,46 +1977,38 @@ export default function App() {
                               </div>
                             </div>
                             {!isRenaming && (
-                              <div className="flex shrink-0 items-center gap-0.5 opacity-70 sm:opacity-0 transition-opacity duration-150 sm:group-hover:opacity-100">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void togglePinSession(s.id);
-                                  }}
-                                  title={s.pinned ? t.sessionUnpin : t.sessionPin}
-                                  className={`rounded p-1 cursor-pointer ${
-                                    s.pinned
-                                      ? 'text-amber-600 hover:bg-amber-50'
-                                      : 'text-[#9b938b] hover:bg-[#e8e1da] hover:text-[#1c1917]'
-                                  }`}
-                                >
-                                  <Pin className="h-3 w-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setRenamingSessionId(s.id);
-                                    setRenamingSessionTitle(s.title);
-                                  }}
-                                  title={t.sessionRename}
-                                  className="rounded p-1 text-[#9b938b] hover:bg-[#e8e1da] hover:text-[#1c1917] cursor-pointer"
-                                >
-                                  <Pencil className="h-3 w-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void deleteSession(s.id);
-                                  }}
-                                  title={t.deleteTopic}
-                                  className="rounded p-1 text-[#9b938b] hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
-                              </div>
+                              <button
+                                type="button"
+                                data-session-menu-trigger={s.id}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (sessionActionMenu?.sessionId === s.id) {
+                                    setSessionActionMenu(null);
+                                    return;
+                                  }
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  const menuWidth = 148;
+                                  const menuHeight = 128;
+                                  const left = Math.max(
+                                    12,
+                                    Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 12)
+                                  );
+                                  const top =
+                                    rect.bottom + menuHeight + 8 > window.innerHeight
+                                      ? Math.max(12, rect.top - menuHeight - 4)
+                                      : rect.bottom + 4;
+                                  setSessionActionMenu({ sessionId: s.id, top, left });
+                                }}
+                                title={t.homeChatMoreActions}
+                                aria-label={t.homeChatMoreActions}
+                                className={`shrink-0 rounded p-1 transition-all duration-150 cursor-pointer ${
+                                  sessionActionMenu?.sessionId === s.id
+                                    ? 'bg-[#e8e1da] text-[#1c1917] opacity-100'
+                                    : 'text-[#9b938b] opacity-70 sm:opacity-0 sm:group-hover:opacity-100 hover:bg-[#e8e1da] hover:text-[#1c1917]'
+                                }`}
+                              >
+                                <MoreHorizontal className="h-3.5 w-3.5" />
+                              </button>
                             )}
                           </div>
                         );
@@ -2211,9 +2503,11 @@ export default function App() {
                   conversations={homeConversations}
                   isAnalyzingCapture={isAnalyzingCapture}
                   syncConnected={syncState.status === 'connected'}
+                  dueReviewCount={dueReviewCount}
                   mobileKeyboardOpen={isMobileViewport && mobileKeyboardOpen}
                   onOpenCourses={() => setActiveView('courses')}
                   onOpenReader={() => setActiveView('reader')}
+                  onOpenReview={() => setReviewCenterOpen(true)}
                   onOpenDocument={openDocumentInReader}
                   onOpenSession={selectSession}
                   onOpenConversation={selectHomeConversation}
@@ -2441,6 +2735,24 @@ export default function App() {
         onClose={() => setSettingsOpen(false)}
         onSave={updateSettings}
         onTestConnection={testConnection}
+        onLoadStorageBreakdown={getStorageBreakdown}
+        onExportWorkspace={exportFullWorkspaceJson}
+        onImportWorkspace={importFullWorkspaceJson}
+      />
+
+      <ReviewCenterDrawer
+        open={reviewCenterOpen}
+        courses={courses}
+        reviewCards={reviewCards}
+        onClose={() => setReviewCenterOpen(false)}
+        onGradeCard={gradeReviewCard}
+        onDeleteCard={deleteReviewCard}
+        onReviewWithApprentice={(courseId, prompt) => {
+          void createFreeTalkSession({
+            courseId,
+            initialMessage: t.reviewStartPrompt(prompt),
+          });
+        }}
       />
 
       <CaptureReviewDrawer

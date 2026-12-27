@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Download,
   Eye,
   EyeOff,
   Globe,
+  HardDrive,
   Loader2,
   Lock,
   Moon,
   Play,
   Plus,
   Trash2,
+  Upload,
   Volume2,
   X,
 } from 'lucide-react';
@@ -25,6 +28,15 @@ import {
 } from '../../platform/speech.js';
 import { LLM_PROVIDER_PRESETS } from '../../presets/index.js';
 import type { ApiProfile, AppLanguage, AppSettings, AppTheme } from '../../store/db.js';
+import type { StorageBreakdown } from '../../store/useAppStore.js';
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 
 function isGenericProfileName(name: string): boolean {
   const trimmed = name.trim();
@@ -89,6 +101,9 @@ interface SettingsModalProps {
   onTestConnection: (
     candidate: Pick<AppSettings, 'baseUrl' | 'apiKey' | 'model'>
   ) => Promise<{ ok: boolean; message: string }>;
+  onLoadStorageBreakdown?: () => Promise<StorageBreakdown>;
+  onExportWorkspace?: () => string;
+  onImportWorkspace?: (rawJson: string) => Promise<string>;
 }
 
 export function SettingsModal({
@@ -97,6 +112,9 @@ export function SettingsModal({
   onClose,
   onSave,
   onTestConnection,
+  onLoadStorageBreakdown,
+  onExportWorkspace,
+  onImportWorkspace,
 }: SettingsModalProps) {
   const [language, setLanguage] = useState<AppLanguage>(settings.language ?? 'zh');
   const [theme, setTheme] = useState<AppTheme>(settings.theme ?? 'light');
@@ -112,6 +130,11 @@ export function SettingsModal({
   const [testing, setTesting] = useState(false);
   const [detectingOllama, setDetectingOllama] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [storageInfo, setStorageInfo] = useState<StorageBreakdown | null>(null);
+  const [loadingStorage, setLoadingStorage] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupFeedback, setBackupFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
   const [rendered, setRendered] = useState(open);
   const [isClosing, setIsClosing] = useState(false);
   const prevOpenRef = useRef(false);
@@ -136,6 +159,14 @@ export function SettingsModal({
       setTtsVoiceURI(settings.ttsVoiceURI ?? '');
       setTtsRate(settings.ttsRate ?? 1.05);
       setTestResult(null);
+      setBackupFeedback(null);
+      if (onLoadStorageBreakdown) {
+        setLoadingStorage(true);
+        void onLoadStorageBreakdown()
+          .then((info) => setStorageInfo(info))
+          .catch(() => setStorageInfo(null))
+          .finally(() => setLoadingStorage(false));
+      }
     } else if (!open && wasOpen) {
       stopSpeaking();
       setIsClosing(true);
@@ -288,6 +319,60 @@ export function SettingsModal({
     stopSpeaking();
     onClose();
   };
+
+  const handleExportBackup = () => {
+    if (!onExportWorkspace) return;
+    try {
+      const json = onExportWorkspace();
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const d = new Date();
+      const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(
+        d.getDate()
+      ).padStart(2, '0')}`;
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ge-fera-backup-${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setBackupFeedback({ ok: true, message: t.settingsBackupExported });
+    } catch (err) {
+      setBackupFeedback({
+        ok: false,
+        message: t.settingsBackupFailed(err instanceof Error ? err.message : String(err)),
+      });
+    }
+  };
+
+  const handleImportBackup = async (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file || !onImportWorkspace) return;
+    setBackupBusy(true);
+    setBackupFeedback(null);
+    try {
+      const raw = await file.text();
+      const msg = await onImportWorkspace(raw);
+      setBackupFeedback({ ok: true, message: msg });
+      if (onLoadStorageBreakdown) {
+        const refreshed = await onLoadStorageBreakdown();
+        setStorageInfo(refreshed);
+      }
+    } catch (err) {
+      setBackupFeedback({
+        ok: false,
+        message: t.settingsBackupFailed(err instanceof Error ? err.message : String(err)),
+      });
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const storageTotal = storageInfo?.totalBytes ?? 0;
+  const pdfPct = storageTotal > 0 ? ((storageInfo?.pdfBytes ?? 0) / storageTotal) * 100 : 0;
+  const imgPct = storageTotal > 0 ? ((storageInfo?.imageBytes ?? 0) / storageTotal) * 100 : 0;
+  const dataPct = storageTotal > 0 ? ((storageInfo?.dataBytes ?? 0) / storageTotal) * 100 : 0;
 
   return (
     <div
@@ -674,6 +759,111 @@ export function SettingsModal({
                   }`}
                 >
                   {testResult.message}
+                </div>
+              )}
+            </div>
+          )}
+
+          {(onLoadStorageBreakdown || onExportWorkspace || onImportWorkspace) && (
+            <div className="space-y-2.5 rounded-2xl border border-[#e7e0d9] bg-white p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#44403c]">
+                  <HardDrive className="h-3.5 w-3.5 text-[#78716c]" />
+                  {t.settingsStorageLabel}
+                </span>
+                <span className="font-mono text-xs font-medium text-[#1c1917]">
+                  {loadingStorage && !storageInfo ? '…' : formatBytes(storageTotal)}
+                </span>
+              </div>
+
+              {storageInfo && (
+                <>
+                  <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-[#efeae4]">
+                    {pdfPct > 0 && (
+                      <div
+                        className="h-full bg-amber-500 transition-all duration-300"
+                        style={{ width: `${pdfPct}%` }}
+                      />
+                    )}
+                    {imgPct > 0 && (
+                      <div
+                        className="h-full bg-teal-500 transition-all duration-300"
+                        style={{ width: `${imgPct}%` }}
+                      />
+                    )}
+                    {dataPct > 0 && (
+                      <div
+                        className="h-full bg-stone-400 transition-all duration-300"
+                        style={{ width: `${dataPct}%` }}
+                      />
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] text-[#6e6760]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2 w-2 rounded-full bg-amber-500" />
+                      {t.settingsStoragePdf} {formatBytes(storageInfo.pdfBytes)}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2 w-2 rounded-full bg-teal-500" />
+                      {t.settingsStorageImages} {formatBytes(storageInfo.imageBytes)}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2 w-2 rounded-full bg-stone-400" />
+                      {t.settingsStorageData} {formatBytes(storageInfo.dataBytes)}
+                    </span>
+                  </div>
+                </>
+              )}
+
+              {(onExportWorkspace || onImportWorkspace) && (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <input
+                    ref={backupFileInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={(e) => {
+                      void handleImportBackup(e.target.files);
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+                  {onExportWorkspace && (
+                    <button
+                      type="button"
+                      onClick={handleExportBackup}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[#e7e0d9] bg-[#faf6f2] px-3 py-1.5 text-xs font-medium text-[#1c1917] transition-colors hover:border-[#1c1917] cursor-pointer"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      {t.settingsBackupExport}
+                    </button>
+                  )}
+                  {onImportWorkspace && (
+                    <button
+                      type="button"
+                      disabled={backupBusy}
+                      onClick={() => backupFileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[#e7e0d9] bg-[#faf6f2] px-3 py-1.5 text-xs font-medium text-[#1c1917] transition-colors hover:border-[#1c1917] disabled:opacity-50 cursor-pointer"
+                    >
+                      {backupBusy ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Upload className="h-3.5 w-3.5" />
+                      )}
+                      {t.settingsBackupImport}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {backupFeedback && (
+                <div
+                  className={`rounded-xl border px-3 py-1.5 text-xs ${
+                    backupFeedback.ok
+                      ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                      : 'border-rose-200 bg-rose-50/70 text-rose-900'
+                  }`}
+                >
+                  {backupFeedback.message}
                 </div>
               )}
             </div>

@@ -199,6 +199,7 @@ export interface Translations {
   homeChatsTitle: string;
   homeChatsEmpty: string;
   homeDeleteChat: string;
+  homeChatMoreActions: string;
   homeDismissReview: string;
   reviewDrawerTitle: string;
   reviewShowAnswer: string;
@@ -452,6 +453,28 @@ export interface Translations {
   captureFilterAll: string;
   captureFilterPending: string;
   captureFilterVerified: string;
+  // Review Center Drawer
+  reviewCenterTitle: string;
+  reviewTabDue: string;
+  reviewTabAll: string;
+  reviewAllCourses: string;
+  reviewEmptyDue: string;
+  reviewEmptyAll: string;
+  reviewDueNow: string;
+  reviewInDays: (days: number) => string;
+  reviewDeleteCard: string;
+  mobileHubReviewTile: string;
+  // Storage & Full Backup
+  settingsStorageLabel: string;
+  settingsStoragePdf: string;
+  settingsStorageImages: string;
+  settingsStorageData: string;
+  settingsBackupExport: string;
+  settingsBackupImport: string;
+  settingsBackupExported: string;
+  settingsBackupFailed: (msg: string) => string;
+  // Web Search Micro-Status
+  homeSearchingWeb: string;
 }
 
 const zh: Translations = {
@@ -664,6 +687,7 @@ const zh: Translations = {
   homeChatsTitle: '对话记录',
   homeChatsEmpty: '暂无对话',
   homeDeleteChat: '删除对话',
+  homeChatMoreActions: '更多操作',
   homeDismissReview: '隐藏此项',
   reviewDrawerTitle: '复习',
   reviewShowAnswer: '查看解析',
@@ -912,6 +936,25 @@ const zh: Translations = {
   captureFilterAll: '全部',
   captureFilterPending: '待核对',
   captureFilterVerified: '已核验',
+  reviewCenterTitle: '复习中心',
+  reviewTabDue: '待复习',
+  reviewTabAll: '全部',
+  reviewAllCourses: '全部课程',
+  reviewEmptyDue: '今日已全部复习完成',
+  reviewEmptyAll: '暂无复习卡片',
+  reviewDueNow: '今日到期',
+  reviewInDays: (days) => `${days} 天后`,
+  reviewDeleteCard: '删除卡片',
+  mobileHubReviewTile: '复习',
+  settingsStorageLabel: '本机存储与备份',
+  settingsStoragePdf: 'PDF',
+  settingsStorageImages: '图片',
+  settingsStorageData: '笔记与对话',
+  settingsBackupExport: '导出备份',
+  settingsBackupImport: '导入恢复',
+  settingsBackupExported: '已导出全量工作区备份 (.json)',
+  settingsBackupFailed: (msg) => `恢复失败：${msg}`,
+  homeSearchingWeb: '联网检索中…',
 };
 
 const en: Translations = {
@@ -1124,6 +1167,7 @@ const en: Translations = {
   homeChatsTitle: 'Chats',
   homeChatsEmpty: 'No chats yet',
   homeDeleteChat: 'Delete chat',
+  homeChatMoreActions: 'More actions',
   homeDismissReview: 'Dismiss',
   reviewDrawerTitle: 'Review',
   reviewShowAnswer: 'Show Answer',
@@ -1372,6 +1416,25 @@ const en: Translations = {
   captureFilterAll: 'All',
   captureFilterPending: 'To Check',
   captureFilterVerified: 'Verified',
+  reviewCenterTitle: 'Review',
+  reviewTabDue: 'Due',
+  reviewTabAll: 'All',
+  reviewAllCourses: 'All Courses',
+  reviewEmptyDue: 'All caught up for today',
+  reviewEmptyAll: 'No review cards yet',
+  reviewDueNow: 'Due now',
+  reviewInDays: (days) => `In ${days}d`,
+  reviewDeleteCard: 'Delete card',
+  mobileHubReviewTile: 'Review',
+  settingsStorageLabel: 'Storage & Backup',
+  settingsStoragePdf: 'PDF',
+  settingsStorageImages: 'Images',
+  settingsStorageData: 'Notes & Chats',
+  settingsBackupExport: 'Export Backup',
+  settingsBackupImport: 'Restore Backup',
+  settingsBackupExported: 'Exported full workspace backup (.json)',
+  settingsBackupFailed: (msg) => `Restore failed: ${msg}`,
+  homeSearchingWeb: 'Searching web…',
 };
 
 const DICTIONARIES: Record<AppLanguage, Translations> = { zh, en };

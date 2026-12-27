@@ -63,6 +63,7 @@ interface HomeChatProps {
   reviewCards: ReviewCard[];
   dismissedReviewIds: string[];
   isRouting: boolean;
+  routingStage?: 'searching' | 'thinking';
   streamingReply?: string;
   apiProfiles?: ApiProfile[];
   activeApiProfileId?: string;
@@ -123,6 +124,7 @@ export function HomeChat({
   reviewCards,
   dismissedReviewIds,
   isRouting,
+  routingStage,
   streamingReply = '',
   apiProfiles,
   activeApiProfileId,
@@ -1438,7 +1440,13 @@ export function HomeChat({
                 <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#1c1917]/60 animate-pulse" />
               </div>
             ) : (
-              <div className="animate-ea-fade-up flex items-center gap-1.5 pl-0.5">
+              <div className="animate-ea-fade-up flex items-center gap-2 pl-0.5">
+                {routingStage === 'searching' && (
+                  <div className="inline-flex items-center gap-1.5 rounded-full border border-teal-200 bg-teal-50/80 px-2.5 py-1 text-[11px] font-medium text-teal-800">
+                    <Globe className="h-3 w-3 animate-pulse text-teal-600" />
+                    <span>{t.homeSearchingWeb}</span>
+                  </div>
+                )}
                 <div className="flex items-center gap-1 rounded-full border border-[#e7e0d9] bg-white px-2.5 py-1.5">
                   <span className="ea-dot-1 h-1.5 w-1.5 rounded-full bg-[#1c1917]" />
                   <span className="ea-dot-2 h-1.5 w-1.5 rounded-full bg-[#1c1917]" />

@@ -77,6 +77,21 @@ import { z } from 'zod';
 export type AppView = 'today' | 'courses' | 'reader' | 'apprentice' | 'hub';
 export type WorkspaceTab = 'chat' | 'exam';
 
+export interface StorageBreakdown {
+  totalBytes: number;
+  pdfBytes: number;
+  imageBytes: number;
+  dataBytes: number;
+  counts: {
+    courses: number;
+    documents: number;
+    captures: number;
+    sessions: number;
+    conversations: number;
+    reviewCards: number;
+  };
+}
+
 interface AppState {
   initialized: boolean;
 
@@ -116,6 +131,7 @@ interface AppState {
   isExtractingOutline: boolean;
   isAssistingReader: boolean;
   routingHomeByConv: Record<string, boolean>;
+  homeRoutingStageByConv: Record<string, 'searching' | 'thinking'>;
   streamingHomeReplyByConv: Record<string, string>;
   isAnalyzingCapture: boolean;
   streamingTeachingReply: string;
@@ -350,6 +366,9 @@ interface AppState {
 
   exportActiveSessionJson: () => string | null;
   importSessionJson: (rawJson: string) => Promise<StudySession>;
+  getStorageBreakdown: () => Promise<StorageBreakdown>;
+  exportFullWorkspaceJson: () => string;
+  importFullWorkspaceJson: (rawJson: string) => Promise<string>;
 }
 
 const DEFAULT_ACCENTS: Record<CourseCategory, string> = {
@@ -644,6 +663,15 @@ async function runHomeConversationTurn(
         !nativeProvider ||
         stateSnap.settings.mode === 'demo');
 
+    if (shouldFetchWeb) {
+      set((state) => ({
+        homeRoutingStageByConv: {
+          ...state.homeRoutingStageByConv,
+          [targetConvId]: 'searching',
+        },
+      }));
+    }
+
     const webResults = shouldFetchWeb
       ? await performWebSearch({
           query: text,
@@ -668,6 +696,13 @@ async function runHomeConversationTurn(
       webSearchEnabled &&
       Boolean(nativeProvider) &&
       (nativeProvider !== 'deepseek' || webResults.length === 0);
+
+    set((state) => ({
+      homeRoutingStageByConv: {
+        ...state.homeRoutingStageByConv,
+        [targetConvId]: enableNativeSearchTool ? 'searching' : 'thinking',
+      },
+    }));
 
     const router = new StudyRouterEngine(buildClient(stateSnap.settings));
     const decision = await router.route(
@@ -704,6 +739,10 @@ async function runHomeConversationTurn(
         onReplyStream: (partial) => {
           if (deletedHomeConvIds.has(targetConvId) || controller.signal.aborted) return;
           set((state) => ({
+            homeRoutingStageByConv:
+              state.homeRoutingStageByConv[targetConvId] === 'thinking'
+                ? state.homeRoutingStageByConv
+                : { ...state.homeRoutingStageByConv, [targetConvId]: 'thinking' },
             streamingHomeReplyByConv: {
               ...state.streamingHomeReplyByConv,
               [targetConvId]: partial,
@@ -966,11 +1005,14 @@ async function runHomeConversationTurn(
     }
     set((state) => {
       const nextRouting = { ...state.routingHomeByConv };
+      const nextStage = { ...state.homeRoutingStageByConv };
       const nextStreaming = { ...state.streamingHomeReplyByConv };
       delete nextRouting[targetConvId];
+      delete nextStage[targetConvId];
       delete nextStreaming[targetConvId];
       return {
         routingHomeByConv: nextRouting,
+        homeRoutingStageByConv: nextStage,
         streamingHomeReplyByConv: nextStreaming,
       };
     });
@@ -1011,6 +1053,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   isExtractingOutline: false,
   isAssistingReader: false,
   routingHomeByConv: {},
+  homeRoutingStageByConv: {},
   streamingHomeReplyByConv: {},
   isAnalyzingCapture: false,
   streamingTeachingReply: '',
@@ -1306,14 +1349,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     const nextActive = wasActive ? remaining[0] ?? null : null;
     set((state) => {
       const nextRouting = { ...state.routingHomeByConv };
+      const nextStage = { ...state.homeRoutingStageByConv };
       const nextStreaming = { ...state.streamingHomeReplyByConv };
       delete nextRouting[conversationId];
+      delete nextStage[conversationId];
       delete nextStreaming[conversationId];
       return {
         homeConversations: remaining,
         activeHomeConversationId: wasActive ? nextActive?.id ?? null : state.activeHomeConversationId,
         homeMessages: wasActive ? nextActive?.messages ?? [] : state.homeMessages,
         routingHomeByConv: nextRouting,
+        homeRoutingStageByConv: nextStage,
         streamingHomeReplyByConv: nextStreaming,
       };
     });
@@ -3368,5 +3414,113 @@ export const useAppStore = create<AppState>((set, get) => ({
     }));
     void broadcastCrossWindowSync();
     return imported;
+  },
+
+  getStorageBreakdown: async () => {
+    const state = get();
+    let pdfBytes = 0;
+    try {
+      const blobs = await db.documentBlobs.toArray();
+      for (const rec of blobs) {
+        pdfBytes += rec.size || rec.blob?.size || 0;
+      }
+    } catch {
+      // ignore blob read errors
+    }
+
+    let imageBytes = 0;
+    for (const cap of state.captures) {
+      if (cap.mediaDataUrl) imageBytes += cap.mediaDataUrl.length;
+    }
+    for (const sess of state.sessions) {
+      for (const msg of sess.brain.messages) {
+        if (!msg.images) continue;
+        for (const img of msg.images) {
+          imageBytes += img.dataUrl?.length ?? 0;
+        }
+      }
+    }
+
+    const strippedPayload = {
+      courses: state.courses,
+      documents: state.documents,
+      annotations: state.annotations,
+      connections: state.connections,
+      captures: state.captures.map((c) => (c.mediaDataUrl ? { ...c, mediaDataUrl: undefined } : c)),
+      sessions: state.sessions.map((s) => ({
+        ...s,
+        brain: {
+          ...s.brain,
+          messages: s.brain.messages.map((m) => (m.images ? { ...m, images: undefined } : m)),
+        },
+      })),
+      reviewCards: state.reviewCards,
+      artifacts: state.artifacts,
+      homeConversations: state.homeConversations,
+    };
+    const encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+    const jsonStr = JSON.stringify(strippedPayload);
+    const dataBytes = encoder ? encoder.encode(jsonStr).byteLength : jsonStr.length;
+
+    return {
+      totalBytes: pdfBytes + imageBytes + dataBytes,
+      pdfBytes,
+      imageBytes,
+      dataBytes,
+      counts: {
+        courses: state.courses.length,
+        documents: state.documents.length,
+        captures: state.captures.length,
+        sessions: state.sessions.length,
+        conversations: state.homeConversations.length,
+        reviewCards: state.reviewCards.length,
+      },
+    };
+  },
+
+  exportFullWorkspaceJson: () => {
+    const workspace = get().buildWorkspaceSnapshot({ includeLargeMedia: true });
+    return JSON.stringify(
+      {
+        format: 'ge-fera-workspace-backup-v1',
+        exportedAt: new Date().toISOString(),
+        workspace,
+      },
+      null,
+      2
+    );
+  },
+
+  importFullWorkspaceJson: async (rawJson) => {
+    const parsed = JSON.parse(rawJson) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object') {
+      throw new Error('Invalid backup JSON');
+    }
+    const candidate =
+      parsed.workspace && typeof parsed.workspace === 'object'
+        ? (parsed.workspace as Partial<WorkspaceSyncPayload>)
+        : (parsed as Partial<WorkspaceSyncPayload>);
+    const normalized: WorkspaceSyncPayload = {
+      requestReply: false,
+      courses: Array.isArray(candidate.courses) ? candidate.courses : [],
+      documents: Array.isArray(candidate.documents) ? candidate.documents : [],
+      annotations: Array.isArray(candidate.annotations) ? candidate.annotations : [],
+      connections: Array.isArray(candidate.connections) ? candidate.connections : [],
+      captures: Array.isArray(candidate.captures) ? candidate.captures : [],
+      sessions: Array.isArray(candidate.sessions) ? candidate.sessions : [],
+      reviewCards: Array.isArray(candidate.reviewCards) ? candidate.reviewCards : [],
+      artifacts: Array.isArray(candidate.artifacts) ? candidate.artifacts : [],
+      homeConversations: Array.isArray(candidate.homeConversations)
+        ? candidate.homeConversations
+        : [],
+    };
+    const envelope: SyncEnvelope = {
+      id: `backup_${Date.now()}`,
+      kind: 'workspace_sync',
+      sourceDevice: 'Backup',
+      createdAt: Date.now(),
+      workspace: normalized,
+    };
+    return await get().receiveSyncEnvelope(envelope);
   },
 }));
