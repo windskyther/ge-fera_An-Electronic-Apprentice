@@ -1,6 +1,22 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, Check, ChevronDown, Loader2, Mic, Square, X } from 'lucide-react';
+import {
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ImagePlus,
+  Loader2,
+  Mic,
+  Pin,
+  Square,
+  X,
+} from 'lucide-react';
+import type { TeachingImageAttachment } from '@core/index.js';
 import { useI18n } from '../../i18n/index.js';
+import {
+  ACCEPTED_IMAGE_EXTENSIONS,
+  compressImageToDataUrl,
+  isSupportedImageFile,
+} from '../../platform/image.js';
 import { startVoiceDictation, type VoiceDictationController } from '../../platform/speech.js';
 import {
   closeDesktopMiniWindow,
@@ -20,6 +36,7 @@ export function MiniCompanionApp() {
     initialized,
     sessions,
     activeSessionId,
+    settings,
     isTeaching,
     streamingTeachingReply,
     errorBanner,
@@ -28,14 +45,39 @@ export function MiniCompanionApp() {
     selectSession,
     createFreeTalkSession,
     sendTeaching,
+    stopTeaching,
     clearError,
   } = useAppStore();
 
   const [draft, setDraft] = useState('');
   const [topicMenuOpen, setTopicMenuOpen] = useState(false);
   const [isListening, setIsListening] = useState(false);
+  const [stagedImages, setStagedImages] = useState<
+    Array<{ id: string; fileName: string; dataUrl: string }>
+  >([]);
+  const [isCompressingImg, setIsCompressingImg] = useState(false);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const voiceCtrlRef = useRef<VoiceDictationController | null>(null);
   const { lang, t } = useI18n();
+
+  useEffect(() => {
+    const theme = settings.theme ?? 'light';
+    const mql =
+      typeof window !== 'undefined' && window.matchMedia
+        ? window.matchMedia('(prefers-color-scheme: dark)')
+        : null;
+    const apply = () => {
+      const isDark = theme === 'dark' || (theme === 'system' && Boolean(mql?.matches));
+      document.documentElement.classList.toggle('dark', isDark);
+      document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+    };
+    apply();
+    if (theme === 'system' && mql) {
+      mql.addEventListener('change', apply);
+      return () => mql.removeEventListener('change', apply);
+    }
+    return undefined;
+  }, [settings.theme]);
 
   useEffect(() => {
     return () => {
@@ -83,6 +125,7 @@ export function MiniCompanionApp() {
 
     if (switched) {
       prevMsgCountRef.current = messages.length;
+      setStagedImages([]);
       if (scrollContainerRef.current) {
         scrollContainerRef.current.scrollTop = scrollContainerRef.current.scrollHeight;
       }
@@ -129,6 +172,27 @@ export function MiniCompanionApp() {
     }
   };
 
+  const handleStageImages = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList).filter((f) => isSupportedImageFile(f));
+    if (files.length === 0) return;
+    setIsCompressingImg(true);
+    const added: Array<{ id: string; fileName: string; dataUrl: string }> = [];
+    for (const f of files) {
+      try {
+        const dataUrl = await compressImageToDataUrl(f);
+        added.push({
+          id: `mimg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          fileName: f.name || 'image.png',
+          dataUrl,
+        });
+      } catch {
+        // ignore invalid image
+      }
+    }
+    if (added.length > 0) setStagedImages((prev) => [...prev, ...added]);
+    setIsCompressingImg(false);
+  };
+
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (isListening) {
@@ -137,12 +201,22 @@ export function MiniCompanionApp() {
       setIsListening(false);
     }
     const text = draft.trim();
-    if (!text || isTeaching) return;
+    if ((!text && stagedImages.length === 0) || isTeaching || isCompressingImg) return;
+    const imgs: TeachingImageAttachment[] | undefined =
+      stagedImages.length > 0
+        ? stagedImages.map(({ fileName, dataUrl }) => ({ fileName, dataUrl }))
+        : undefined;
     setDraft('');
+    setStagedImages([]);
     if (!activeSession) {
-      await createFreeTalkSession({ initialMessage: text });
+      if (imgs) {
+        await createFreeTalkSession();
+        await sendTeaching(text, imgs);
+      } else {
+        await createFreeTalkSession({ initialMessage: text });
+      }
     } else {
-      await sendTeaching(text);
+      await sendTeaching(text, imgs);
     }
     if (useAppStore.getState().errorBanner) {
       setDraft(text);
@@ -204,27 +278,32 @@ export function MiniCompanionApp() {
 
             {topicMenuOpen && sessions.length > 0 && (
               <div className="animate-ea-modal absolute left-0 top-full mt-1.5 max-h-64 w-60 overflow-y-auto rounded-2xl border border-[#1c1917]/[0.12] bg-[#faf6f2]/[0.95] p-1.5 backdrop-blur-xl shadow-xl">
-                {sessions.map((s) => {
-                  const active = s.id === activeSession?.id;
-                  return (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => {
-                        selectSession(s.id);
-                        setTopicMenuOpen(false);
-                      }}
-                      className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-[#1c1917] font-medium text-white'
-                          : 'text-[#3f3a36] hover:bg-[#1c1917]/[0.07]'
-                      }`}
-                    >
-                      <span className="truncate">{s.title}</span>
-                      {active && <Check className="h-3.5 w-3.5 shrink-0" />}
-                    </button>
-                  );
-                })}
+                {[...sessions]
+                  .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
+                  .map((s) => {
+                    const active = s.id === activeSession?.id;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => {
+                          selectSession(s.id);
+                          setTopicMenuOpen(false);
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#1c1917] font-medium text-white'
+                            : 'text-[#3f3a36] hover:bg-[#1c1917]/[0.07]'
+                        }`}
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          {s.pinned && <Pin className="h-2.5 w-2.5 shrink-0 text-amber-500" />}
+                          <span className="truncate">{s.title}</span>
+                        </span>
+                        {active && <Check className="h-3.5 w-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
               </div>
             )}
           </div>
@@ -278,7 +357,19 @@ export function MiniCompanionApp() {
               const isStudent = msg.role === 'student';
               if (isStudent) {
                 return (
-                  <div key={msg.id} className="animate-ea-fade-up flex justify-end">
+                  <div key={msg.id} className="animate-ea-fade-up flex flex-col items-end gap-1.5">
+                    {msg.images && msg.images.length > 0 && (
+                      <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
+                        {msg.images.map((img, i) => (
+                          <img
+                            key={i}
+                            src={img.dataUrl}
+                            alt={img.fileName}
+                            className="h-16 w-auto max-w-[140px] rounded-xl border border-[#1c1917]/[0.12] object-cover"
+                          />
+                        ))}
+                      </div>
+                    )}
                     <div className="max-w-[85%] rounded-2xl rounded-br-md bg-[#1c1917]/[0.88] px-3 py-2 text-[13px] leading-relaxed text-white shadow-xs">
                       <p className="whitespace-pre-wrap break-words">{msg.content}</p>
                     </div>
@@ -321,10 +412,69 @@ export function MiniCompanionApp() {
           onSubmit={(e) => void handleSubmit(e)}
           className="shrink-0 px-3 pt-1.5 pb-3"
         >
-          <div className="flex items-end gap-2 rounded-[18px] border border-[#1c1917]/[0.11] bg-white/[0.82] px-3 py-2 backdrop-blur-md transition-colors focus-within:border-[#1c1917]/35 focus-within:bg-white/[0.94]">
+          {stagedImages.length > 0 && (
+            <div className="mb-1.5 flex flex-wrap gap-1.5 px-1">
+              {stagedImages.map((img) => (
+                <span
+                  key={img.id}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#1c1917]/[0.12] bg-white/[0.82] py-0.5 pr-1.5 pl-0.5 text-[10.5px] text-[#1c1917]"
+                >
+                  <img
+                    src={img.dataUrl}
+                    alt={img.fileName}
+                    className="h-4 w-4 rounded-full object-cover"
+                  />
+                  <span className="max-w-[90px] truncate">{img.fileName}</span>
+                  <button
+                    type="button"
+                    onClick={() => setStagedImages((prev) => prev.filter((x) => x.id !== img.id))}
+                    className="rounded-full p-0.5 text-[#6e6760] hover:text-[#1c1917] cursor-pointer"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="flex items-end gap-1.5 rounded-[18px] border border-[#1c1917]/[0.11] bg-white/[0.82] px-2.5 py-2 backdrop-blur-md transition-colors focus-within:border-[#1c1917]/35 focus-within:bg-white/[0.94]">
+            <button
+              type="button"
+              disabled={isTeaching || isCompressingImg}
+              onClick={() => imageInputRef.current?.click()}
+              title={t.chatAttachImageTitle}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#6e6760] transition-colors hover:bg-[#1c1917]/[0.08] hover:text-[#1c1917] disabled:opacity-50 cursor-pointer"
+            >
+              {isCompressingImg ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <ImagePlus className="h-3.5 w-3.5" />
+              )}
+            </button>
+            <input
+              ref={imageInputRef}
+              type="file"
+              multiple
+              accept={ACCEPTED_IMAGE_EXTENSIONS}
+              onChange={(e) => {
+                if (e.target.files) void handleStageImages(e.target.files);
+                e.target.value = '';
+              }}
+              className="hidden"
+            />
             <textarea
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
+              onPaste={(e) => {
+                const items = Array.from(e.clipboardData?.items ?? []);
+                const imgs = items
+                  .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
+                  .map((it) => it.getAsFile())
+                  .filter((f): f is File => Boolean(f));
+                if (imgs.length > 0) {
+                  e.preventDefault();
+                  void handleStageImages(imgs);
+                }
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
@@ -349,18 +499,26 @@ export function MiniCompanionApp() {
             >
               {isListening ? <Square className="h-2.5 w-2.5 fill-current" /> : <Mic className="h-3.5 w-3.5" />}
             </button>
-            <button
-              type="submit"
-              disabled={!draft.trim() || isTeaching}
-              title={t.miniSendTitle}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#1c1917] text-white transition-all duration-150 hover:bg-[#332e2b] active:scale-90 disabled:cursor-not-allowed disabled:bg-[#1c1917]/15 disabled:text-[#8c847c] cursor-pointer"
-            >
-              {isTeaching ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
+            {isTeaching ? (
+              <button
+                type="button"
+                onClick={stopTeaching}
+                title={t.chatStop}
+                aria-label={t.chatStop}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#1c1917] text-white transition-all duration-150 hover:bg-[#332e2b] active:scale-90 cursor-pointer"
+              >
+                <Square className="h-2.5 w-2.5 fill-current" />
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={(!draft.trim() && stagedImages.length === 0) || isCompressingImg}
+                title={t.miniSendTitle}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#1c1917] text-white transition-all duration-150 hover:bg-[#332e2b] active:scale-90 disabled:cursor-not-allowed disabled:bg-[#1c1917]/15 disabled:text-[#8c847c] cursor-pointer"
+              >
                 <ArrowUp className="h-3.5 w-3.5" />
-              )}
-            </button>
+              </button>
+            )}
           </div>
         </form>
       </div>

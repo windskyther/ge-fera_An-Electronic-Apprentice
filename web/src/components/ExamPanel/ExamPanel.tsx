@@ -1,14 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpRight,
   Check,
   FileText,
+  ListChecks,
   Loader2,
+  Pencil,
   Plus,
   RefreshCw,
   ScanText,
   Sparkles,
+  Trash2,
+  TrendingUp,
 } from 'lucide-react';
 import type { ApprenticeBrain, ExamQuestion } from '@core/index.js';
 import { useI18n } from '../../i18n/index.js';
@@ -26,8 +30,11 @@ interface ExamPanelProps {
   hasBrainKnowledge?: boolean;
   onSelectQuestion: (id: string) => void;
   onRunExam: (question: ExamQuestion) => void;
+  onRunAllUnpassed?: () => void;
   onGenerateFromBrain?: () => void;
   onAddCustomQuestion: (question: ExamQuestion) => void;
+  onUpdateQuestion?: (questionId: string, patch: { prompt: string; referenceAnswer: string }) => void;
+  onDeleteQuestion?: (questionId: string) => void;
   onTraceMessage: (msgId: string) => void;
   onHighlightNode: (nodeId: string) => void;
   onBackToTeach: () => void;
@@ -48,8 +55,11 @@ export function ExamPanel({
   hasBrainKnowledge = false,
   onSelectQuestion,
   onRunExam,
+  onRunAllUnpassed,
   onGenerateFromBrain,
   onAddCustomQuestion,
+  onUpdateQuestion,
+  onDeleteQuestion,
   onTraceMessage,
   onHighlightNode,
   onBackToTeach,
@@ -61,10 +71,17 @@ export function ExamPanel({
   const [showAddForm, setShowAddForm] = useState(false);
   const [customPrompt, setCustomPrompt] = useState('');
   const [customAnswer, setCustomAnswer] = useState('');
+  const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
+  const [editPrompt, setEditPrompt] = useState('');
+  const [editAnswer, setEditAnswer] = useState('');
   const { lang, t } = useI18n();
 
   const selectedQuestion =
     questions.find((q) => q.id === selectedQuestionId) ?? questions[0] ?? null;
+
+  useEffect(() => {
+    setEditingQuestionId(null);
+  }, [selectedQuestion?.id]);
 
   const conceptById = new Map(brain.concepts.map((c) => [c.id, c]));
   const ruleById = new Map(brain.rules.map((r) => [r.id, r]));
@@ -84,10 +101,21 @@ export function ExamPanel({
     return conceptById.get(cid)?.label ?? t.examConceptFallback;
   };
 
+  const recordsForQuestion = selectedQuestion
+    ? examHistory.filter((r) => r.question.id === selectedQuestion.id)
+    : [];
   const latestRecordForQuestion =
-    [...examHistory].reverse().find((r) => r.question.id === selectedQuestion?.id) ??
-    examHistory[examHistory.length - 1] ??
-    null;
+    recordsForQuestion[recordsForQuestion.length - 1] ??
+    (!selectedQuestion ? examHistory[examHistory.length - 1] ?? null : null);
+  const previousRecordForQuestion =
+    recordsForQuestion.length >= 2 ? recordsForQuestion[recordsForQuestion.length - 2] : null;
+  const scoreDelta =
+    previousRecordForQuestion && latestRecordForQuestion
+      ? latestRecordForQuestion.diagnosis.score - previousRecordForQuestion.diagnosis.score
+      : null;
+  const unpassedCount = questions.filter(
+    (q) => !examHistory.some((r) => r.question.id === q.id && r.diagnosis.isCorrect)
+  ).length;
 
   const handleAddQuestion = (e: React.FormEvent) => {
     e.preventDefault();
@@ -251,43 +279,130 @@ export function ExamPanel({
             key={selectedQuestion.id}
             className="animate-ea-fade-up rounded-2xl border border-[#e7e0d9] bg-white p-5 copilot-card-shadow"
           >
-            <div className="text-[16px] font-semibold leading-relaxed text-[#1c1917]">
-              <RichStudyText content={selectedQuestion.prompt} compact />
-            </div>
-            {(selectedQuestion.targetMisconception || selectedQuestion.sourceCitation) && (
-              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#78716c]">
-                {selectedQuestion.sourceCitation && (
-                  <span className="inline-flex items-center gap-1 rounded-md bg-[#f3eeea] px-2 py-0.5 text-[11px] font-medium text-[#44403c]">
-                    <FileText className="h-3 w-3 text-[#78716c]" />
-                    {selectedQuestion.sourceCitation}
-                  </span>
-                )}
-                {selectedQuestion.targetMisconception && (
-                  <span>{t.examTargetMisconception(selectedQuestion.targetMisconception)}</span>
-                )}
+            {editingQuestionId === selectedQuestion.id ? (
+              <div className="space-y-3">
+                <textarea
+                  rows={2}
+                  value={editPrompt}
+                  onChange={(e) => setEditPrompt(e.target.value)}
+                  placeholder={t.examCustomPromptPlaceholder}
+                  className="w-full resize-none rounded-xl border border-[#e7e0d9] bg-[#faf6f2] px-3.5 py-2 text-xs text-[#1c1917] focus:border-[#1c1917] focus:bg-white focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={editAnswer}
+                  onChange={(e) => setEditAnswer(e.target.value)}
+                  placeholder={t.examCustomAnswerPlaceholder}
+                  className="w-full rounded-xl border border-[#e7e0d9] bg-[#faf6f2] px-3.5 py-2 text-xs text-[#1c1917] focus:border-[#1c1917] focus:bg-white focus:outline-none"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingQuestionId(null)}
+                    className="rounded-lg px-3 py-1.5 text-xs text-[#6e6760] hover:bg-[#f3eeea] cursor-pointer"
+                  >
+                    {t.examCancel}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!editPrompt.trim()}
+                    onClick={() => {
+                      onUpdateQuestion?.(selectedQuestion.id, {
+                        prompt: editPrompt.trim(),
+                        referenceAnswer: editAnswer.trim(),
+                      });
+                      setEditingQuestionId(null);
+                    }}
+                    className="rounded-lg bg-[#1c1917] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#332e2b] disabled:opacity-45 cursor-pointer"
+                  >
+                    {t.brainEditSave}
+                  </button>
+                </div>
               </div>
-            )}
-
-            <div className="mt-4 flex items-center justify-end border-t border-[#f0eae4] pt-3.5">
-              <button
-                type="button"
-                disabled={isExamining}
-                onClick={() => onRunExam(selectedQuestion)}
-                className="inline-flex items-center gap-2 rounded-full bg-[#1c1917] px-4 py-2 text-xs font-medium text-white transition-all duration-200 hover:bg-[#332e2b] active:scale-[0.97] disabled:opacity-50 cursor-pointer"
-              >
-                {isExamining ? (
-                  <>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    {t.examRunningBtn}
-                  </>
-                ) : (
-                  <>
-                    <RefreshCw className="h-3.5 w-3.5" />
-                    {t.examRunBtn(apprenticeName)}
-                  </>
+            ) : (
+              <>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1 text-[16px] font-semibold leading-relaxed text-[#1c1917]">
+                    <RichStudyText content={selectedQuestion.prompt} compact />
+                  </div>
+                  {(onUpdateQuestion || onDeleteQuestion) && (
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      {onUpdateQuestion && (
+                        <button
+                          type="button"
+                          disabled={isExamining}
+                          onClick={() => {
+                            setEditingQuestionId(selectedQuestion.id);
+                            setEditPrompt(selectedQuestion.prompt);
+                            setEditAnswer(selectedQuestion.referenceAnswer);
+                          }}
+                          title={t.examEditQuestion}
+                          className="rounded-lg p-1.5 text-[#9b938b] hover:bg-[#f3eeea] hover:text-[#1c1917] disabled:opacity-40 cursor-pointer"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                      {onDeleteQuestion && (
+                        <button
+                          type="button"
+                          disabled={isExamining}
+                          onClick={() => onDeleteQuestion(selectedQuestion.id)}
+                          title={t.examDeleteQuestion}
+                          className="rounded-lg p-1.5 text-[#9b938b] hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+                {(selectedQuestion.targetMisconception || selectedQuestion.sourceCitation) && (
+                  <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#78716c]">
+                    {selectedQuestion.sourceCitation && (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-[#f3eeea] px-2 py-0.5 text-[11px] font-medium text-[#44403c]">
+                        <FileText className="h-3 w-3 text-[#78716c]" />
+                        {selectedQuestion.sourceCitation}
+                      </span>
+                    )}
+                    {selectedQuestion.targetMisconception && (
+                      <span>{t.examTargetMisconception(selectedQuestion.targetMisconception)}</span>
+                    )}
+                  </div>
                 )}
-              </button>
-            </div>
+
+                <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-[#f0eae4] pt-3.5">
+                  {unpassedCount >= 2 && onRunAllUnpassed && (
+                    <button
+                      type="button"
+                      disabled={isExamining}
+                      onClick={onRunAllUnpassed}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[#e7e0d9] bg-white px-3.5 py-2 text-xs font-medium text-[#1c1917] transition-all hover:border-[#1c1917] disabled:opacity-50 cursor-pointer"
+                    >
+                      <ListChecks className="h-3.5 w-3.5" />
+                      {t.examRunAllBtn(unpassedCount)}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={isExamining}
+                    onClick={() => onRunExam(selectedQuestion)}
+                    className="inline-flex items-center gap-2 rounded-full bg-[#1c1917] px-4 py-2 text-xs font-medium text-white transition-all duration-200 hover:bg-[#332e2b] active:scale-[0.97] disabled:opacity-50 cursor-pointer"
+                  >
+                    {isExamining ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        {t.examRunningBtn}
+                      </>
+                    ) : (
+                      <>
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        {t.examRunBtn(apprenticeName)}
+                      </>
+                    )}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         )}
 
@@ -376,7 +491,7 @@ export function ExamPanel({
               className="animate-ea-fade-up space-y-3.5"
               style={{ animationDelay: '90ms' }}
             >
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span
                     className={`h-2.5 w-2.5 rounded-full ${
@@ -389,10 +504,44 @@ export function ExamPanel({
                     {t.examDiagnosisHeading}
                   </h3>
                 </div>
-                <span className="font-mono text-sm font-bold text-[#1c1917]">
-                  {latestRecordForQuestion.diagnosis.score} / 100
-                </span>
+                <div className="flex items-center gap-2">
+                  {previousRecordForQuestion && scoreDelta !== null && (
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                        scoreDelta > 0
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : scoreDelta < 0
+                            ? 'bg-rose-50 text-rose-700'
+                            : 'bg-[#f3eeea] text-[#6e6760]'
+                      }`}
+                    >
+                      <TrendingUp className="h-3 w-3" />
+                      {t.examGrowthLabel(
+                        previousRecordForQuestion.diagnosis.score,
+                        latestRecordForQuestion.diagnosis.score
+                      )}
+                      {scoreDelta !== 0 && ` (${scoreDelta > 0 ? '+' : ''}${scoreDelta})`}
+                    </span>
+                  )}
+                  <span className="font-mono text-sm font-bold text-[#1c1917]">
+                    {latestRecordForQuestion.diagnosis.score} / 100
+                  </span>
+                </div>
               </div>
+
+              {previousRecordForQuestion &&
+                !previousRecordForQuestion.diagnosis.isCorrect &&
+                latestRecordForQuestion.diagnosis.isCorrect &&
+                previousRecordForQuestion.diagnosis.misconceptionSummary && (
+                  <div className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-800">
+                    <Check className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {t.examFixedMisconception(
+                        previousRecordForQuestion.diagnosis.misconceptionSummary
+                      )}
+                    </span>
+                  </div>
+                )}
 
               <ul className="list-disc space-y-2 pl-4 text-[14.5px] leading-relaxed text-[#292524] marker:text-[#a8a29e]">
                 <li>

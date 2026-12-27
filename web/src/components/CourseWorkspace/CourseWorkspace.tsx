@@ -5,6 +5,7 @@ import {
   BookOpen,
   Bookmark,
   Brain,
+  CalendarPlus,
   Camera,
   Check,
   CheckCircle2,
@@ -53,7 +54,17 @@ interface CourseWorkspaceProps {
     accentColor: string;
     description?: string;
   }) => Promise<void>;
+  onUpdateCourse?: (
+    courseId: string,
+    patch: { name: string; category: CourseCategory; accentColor: string }
+  ) => Promise<void>;
   onDeleteCourse: (courseId: string) => Promise<void>;
+  onAddReviewCard?: (params: {
+    courseId: string;
+    frontPrompt: string;
+    backReference: string;
+    sourceLocation?: string;
+  }) => Promise<void>;
   onRemoveDocument: (documentId: string) => Promise<void>;
   onOpenDocument: (documentId: string, location?: string | null) => void;
   onLaunchApprenticeFromDoc: (courseId: string, documentId: string) => Promise<void>;
@@ -107,7 +118,9 @@ export function CourseWorkspace({
   isAnalyzingCapture = false,
   onSelectCourse,
   onCreateCourse,
+  onUpdateCourse,
   onDeleteCourse,
+  onAddReviewCard,
   onRemoveDocument,
   onOpenDocument,
   onLaunchApprenticeFromDoc,
@@ -135,6 +148,10 @@ export function CourseWorkspace({
   const [editAnnNote, setEditAnnNote] = useState('');
   const [editAnnIsTerm, setEditAnnIsTerm] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [editingCourseId, setEditingCourseId] = useState<string | null>(null);
+  const [captureFilter, setCaptureFilter] = useState<'all' | 'pending' | 'verified'>('all');
+  const [reviewSavedId, setReviewSavedId] = useState<string | null>(null);
+  const reviewTimerRef = useRef<number | null>(null);
   const [newName, setNewName] = useState('');
   const [newCategory, setNewCategory] = useState<CourseCategory>('stem');
   const [newColor, setNewColor] = useState<string>(COURSE_COLORS[0]);
@@ -149,8 +166,13 @@ export function CourseWorkspace({
   useEffect(() => {
     return () => {
       voiceCtrlRef.current?.stop();
+      if (reviewTimerRef.current !== null) window.clearTimeout(reviewTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    setCaptureFilter('all');
+  }, [activeCourseId]);
 
   useEffect(() => {
     if (!createOpen) return;
@@ -183,19 +205,81 @@ export function CourseWorkspace({
     [captures, activeCourse]
   );
 
+  const pendingCaptureCount = useMemo(
+    () =>
+      courseCaptures.filter(
+        (c) => (c.uncertainDetails?.length ?? c.uncertainSpans.length) > 0
+      ).length,
+    [courseCaptures]
+  );
+
+  const filteredCaptures = useMemo(() => {
+    if (captureFilter === 'all') return courseCaptures;
+    return courseCaptures.filter((c) => {
+      const pending = (c.uncertainDetails?.length ?? c.uncertainSpans.length) > 0;
+      return captureFilter === 'pending' ? pending : !pending;
+    });
+  }, [courseCaptures, captureFilter]);
+
   const courseSessions = useMemo(
     () => (activeCourse ? sessions.filter((s) => s.courseId === activeCourse.id) : []),
     [sessions, activeCourse]
   );
 
+  const handleQuickAddReview = async (
+    id: string,
+    frontPrompt: string,
+    backReference: string,
+    sourceLocation?: string
+  ) => {
+    if (!activeCourse || !onAddReviewCard) return;
+    await onAddReviewCard({
+      courseId: activeCourse.id,
+      frontPrompt: frontPrompt.slice(0, 200),
+      backReference,
+      sourceLocation,
+    });
+    setReviewSavedId(id);
+    if (reviewTimerRef.current !== null) window.clearTimeout(reviewTimerRef.current);
+    reviewTimerRef.current = window.setTimeout(() => {
+      reviewTimerRef.current = null;
+      setReviewSavedId((prev) => (prev === id ? null : prev));
+    }, 1600);
+  };
+
+  const openCreateCourseModal = () => {
+    setEditingCourseId(null);
+    setNewName('');
+    setNewCategory('stem');
+    setNewColor(COURSE_COLORS[0]);
+    setCreateOpen(true);
+  };
+
+  const openEditCourseModal = (course: Course) => {
+    setEditingCourseId(course.id);
+    setNewName(course.name);
+    setNewCategory(course.category);
+    setNewColor(course.accentColor);
+    setCreateOpen(true);
+  };
+
   const handleCreateCourse = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim()) return;
-    await onCreateCourse({
-      name: newName.trim(),
-      category: newCategory,
-      accentColor: newColor,
-    });
+    if (editingCourseId && onUpdateCourse) {
+      await onUpdateCourse(editingCourseId, {
+        name: newName.trim(),
+        category: newCategory,
+        accentColor: newColor,
+      });
+    } else {
+      await onCreateCourse({
+        name: newName.trim(),
+        category: newCategory,
+        accentColor: newColor,
+      });
+    }
+    setEditingCourseId(null);
     setNewName('');
     setNewColor(COURSE_COLORS[0]);
     setCreateOpen(false);
@@ -281,7 +365,7 @@ export function CourseWorkspace({
           <span className="text-xs font-semibold text-[#1c1917]">{t.courseHeading}</span>
           <button
             type="button"
-            onClick={() => setCreateOpen(true)}
+            onClick={openCreateCourseModal}
             className="inline-flex items-center gap-1 rounded-lg bg-[#1c1917] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#332e2b] cursor-pointer"
           >
             <FolderPlus className="h-3 w-3" />
@@ -311,19 +395,34 @@ export function CourseWorkspace({
                     {course.name}
                   </span>
                 </div>
-                {courses.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void onDeleteCourse(course.id);
-                    }}
-                    title={t.courseDeleteTitle}
-                    className="hidden rounded p-1 text-[#9b938b] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-rose-50 hover:text-rose-600 md:block cursor-pointer"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
+                <div className="hidden items-center gap-0.5 md:flex">
+                  {onUpdateCourse && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openEditCourseModal(course);
+                      }}
+                      title={t.courseEditTitle}
+                      className="rounded p-1 text-[#9b938b] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[#e8e1da] hover:text-[#1c1917] cursor-pointer"
+                    >
+                      <Edit3 className="h-3 w-3" />
+                    </button>
+                  )}
+                  {courses.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void onDeleteCourse(course.id);
+                      }}
+                      title={t.courseDeleteTitle}
+                      className="rounded p-1 text-[#9b938b] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
             );
           })}
@@ -343,6 +442,16 @@ export function CourseWorkspace({
                 <h1 className="min-w-0 truncate text-lg font-bold tracking-tight text-[#1c1917] sm:text-2xl">
                   {activeCourse.name}
                 </h1>
+                {onUpdateCourse && (
+                  <button
+                    type="button"
+                    onClick={() => openEditCourseModal(activeCourse)}
+                    title={t.courseEditTitle}
+                    className="shrink-0 rounded-lg p-1.5 text-[#9b938b] transition-colors hover:bg-[#efeae4] hover:text-[#1c1917] cursor-pointer"
+                  >
+                    <Edit3 className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
 
               {uploadErr && (
@@ -704,6 +813,27 @@ export function CourseWorkspace({
                                   <ArrowUpRight className="h-3 w-3" />
                                 </button>
                               )}
+                              {onAddReviewCard && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleQuickAddReview(
+                                      ann.id,
+                                      ann.quote,
+                                      ann.note || ann.explanation || ann.translation || ann.quote,
+                                      `${ann.documentName ?? ''} ${ann.location}`.trim()
+                                    )
+                                  }
+                                  title={t.chatSaveReview}
+                                  className="rounded-lg p-1 text-[#9b938b] hover:bg-[#f3eeea] hover:text-[#1c1917] cursor-pointer"
+                                >
+                                  {reviewSavedId === ann.id ? (
+                                    <Check className="h-3.5 w-3.5 text-emerald-700" />
+                                  ) : (
+                                    <CalendarPlus className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => {
@@ -837,12 +967,40 @@ export function CourseWorkspace({
                     </div>
                   </form>
 
-                  {courseCaptures.length === 0 ? (
+                  {courseCaptures.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          { id: 'all' as const, label: `${t.captureFilterAll} (${courseCaptures.length})` },
+                          { id: 'pending' as const, label: `${t.captureFilterPending} (${pendingCaptureCount})` },
+                          {
+                            id: 'verified' as const,
+                            label: `${t.captureFilterVerified} (${courseCaptures.length - pendingCaptureCount})`,
+                          },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setCaptureFilter(opt.id)}
+                          className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                            captureFilter === opt.id
+                              ? 'border-[#1c1917] bg-[#1c1917] text-white'
+                              : 'border-[#e7e0d9] bg-white text-[#57534e] hover:border-[#cfc6bd]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {filteredCaptures.length === 0 ? (
                     <div className="rounded-2xl border border-[#e7e0d9] bg-white p-8 text-center text-xs text-[#9b938b]">
                       {t.courseEmptyNotes}
                     </div>
                   ) : (
-                    courseCaptures.map((cap) => {
+                    filteredCaptures.map((cap) => {
                       const pendingCount = cap.uncertainDetails?.length ?? cap.uncertainSpans.length;
                       return (
                         <div
@@ -869,16 +1027,40 @@ export function CourseWorkspace({
                                 )
                               )}
                             </div>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void onDeleteCapture(cap.id);
-                              }}
-                              className="rounded-lg p-1 text-[#9b938b] hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                            <div className="flex shrink-0 items-center gap-0.5">
+                              {onAddReviewCard && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleQuickAddReview(
+                                      cap.id,
+                                      cap.title,
+                                      cap.extractedMarkdown,
+                                      cap.linkedDocLocation || cap.title
+                                    );
+                                  }}
+                                  title={t.chatSaveReview}
+                                  className="rounded-lg p-1 text-[#9b938b] hover:bg-[#f3eeea] hover:text-[#1c1917] cursor-pointer"
+                                >
+                                  {reviewSavedId === cap.id ? (
+                                    <Check className="h-3.5 w-3.5 text-emerald-700" />
+                                  ) : (
+                                    <CalendarPlus className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void onDeleteCapture(cap.id);
+                                }}
+                                className="rounded-lg p-1 text-[#9b938b] hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
                           </div>
 
                           <div className="flex gap-3">
@@ -965,7 +1147,9 @@ export function CourseWorkspace({
             className="animate-ea-modal w-full max-w-md overflow-hidden rounded-3xl border border-[#e7e0d9] bg-[#faf6f2] shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-[#e7e0d9] bg-white px-6 py-4">
-              <h3 className="text-sm font-semibold text-[#1c1917]">{t.courseCreateTitle}</h3>
+              <h3 className="text-sm font-semibold text-[#1c1917]">
+                {editingCourseId ? t.courseEditTitle : t.courseCreateTitle}
+              </h3>
               <button
                 type="button"
                 onClick={() => setCreateOpen(false)}
@@ -1044,7 +1228,7 @@ export function CourseWorkspace({
                 disabled={!newName.trim()}
                 className="rounded-xl bg-[#1c1917] px-5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#332e2b] disabled:opacity-45 cursor-pointer"
               >
-                {t.courseCreateConfirm}
+                {editingCourseId ? t.courseEditSave : t.courseCreateConfirm}
               </button>
             </div>
           </form>

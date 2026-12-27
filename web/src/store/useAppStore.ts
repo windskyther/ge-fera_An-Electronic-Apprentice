@@ -188,6 +188,10 @@ interface AppState {
     accentColor?: string;
     description?: string;
   }) => Promise<Course>;
+  updateCourse: (
+    courseId: string,
+    patch: Partial<Pick<Course, 'name' | 'category' | 'accentColor' | 'description'>>
+  ) => Promise<void>;
   deleteCourse: (courseId: string) => Promise<void>;
   openDocumentInReader: (documentId: string, location?: string | null) => void;
   addDocumentsToCourse: (
@@ -326,6 +330,12 @@ interface AppState {
   runExam: (question: ExamQuestion) => Promise<ExamRecord | null>;
   generateExamQuestionFromBrain: () => Promise<ExamQuestion | null>;
   addCustomQuestion: (question: ExamQuestion) => Promise<void>;
+  updateExamQuestion: (
+    questionId: string,
+    patch: { prompt: string; referenceAnswer: string }
+  ) => Promise<void>;
+  deleteExamQuestion: (questionId: string) => Promise<void>;
+  runAllUnpassedExams: () => Promise<void>;
   selectQuestion: (questionId: string) => void;
 
   focusMessage: (messageId: string) => void;
@@ -1790,6 +1800,24 @@ export const useAppStore = create<AppState>((set, get) => ({
     return course;
   },
 
+  updateCourse: async (courseId, patch) => {
+    const existing = get().courses.find((c) => c.id === courseId);
+    if (!existing) return;
+    const updated: Course = {
+      ...existing,
+      ...(patch.name !== undefined ? { name: patch.name.trim() || existing.name } : {}),
+      ...(patch.category !== undefined ? { category: patch.category } : {}),
+      ...(patch.accentColor !== undefined ? { accentColor: patch.accentColor } : {}),
+      ...(patch.description !== undefined ? { description: patch.description.trim() } : {}),
+      updatedAt: Date.now(),
+    };
+    await db.courses.put(updated);
+    set((state) => ({
+      courses: state.courses.map((c) => (c.id === courseId ? updated : c)),
+    }));
+    void broadcastCrossWindowSync();
+  },
+
   deleteCourse: async (courseId) => {
     const courseDocs = get().documents.filter((d) => d.courseId === courseId);
     const docIds = courseDocs.map((d) => d.id);
@@ -3143,6 +3171,65 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedQuestionId: question.id,
     }));
     void broadcastCrossWindowSync();
+  },
+
+  updateExamQuestion: async (questionId, patch) => {
+    const active = get().sessions.find((s) => s.id === get().activeSessionId);
+    if (!active) return;
+    const nextPrompt = patch.prompt.trim();
+    const nextRef = patch.referenceAnswer.trim();
+    if (!nextPrompt) return;
+    const updated: StudySession = {
+      ...active,
+      questions: active.questions.map((q) =>
+        q.id === questionId
+          ? {
+              ...q,
+              prompt: nextPrompt,
+              referenceAnswer: nextRef || q.referenceAnswer,
+            }
+          : q
+      ),
+      updatedAt: Date.now(),
+    };
+    await db.sessions.put(updated);
+    set((state) => ({
+      sessions: state.sessions.map((s) => (s.id === updated.id ? updated : s)),
+    }));
+    void broadcastCrossWindowSync();
+  },
+
+  deleteExamQuestion: async (questionId) => {
+    const active = get().sessions.find((s) => s.id === get().activeSessionId);
+    if (!active) return;
+    const remaining = active.questions.filter((q) => q.id !== questionId);
+    const updated: StudySession = {
+      ...active,
+      questions: remaining,
+      updatedAt: Date.now(),
+    };
+    await db.sessions.put(updated);
+    set((state) => ({
+      sessions: state.sessions.map((s) => (s.id === updated.id ? updated : s)),
+      selectedQuestionId:
+        state.selectedQuestionId === questionId
+          ? remaining[0]?.id ?? null
+          : state.selectedQuestionId,
+    }));
+    void broadcastCrossWindowSync();
+  },
+
+  runAllUnpassedExams: async () => {
+    const active = get().sessions.find((s) => s.id === get().activeSessionId);
+    if (!active || get().isExamining) return;
+    const unpassed = active.questions.filter(
+      (q) => !active.examHistory.some((r) => r.question.id === q.id && r.diagnosis.isCorrect)
+    );
+    for (const q of unpassed) {
+      set({ selectedQuestionId: q.id });
+      await get().runExam(q);
+      if (get().errorBanner) break;
+    }
   },
 
   selectQuestion: (questionId) => set({ selectedQuestionId: questionId }),

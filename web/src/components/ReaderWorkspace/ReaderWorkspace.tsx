@@ -15,10 +15,13 @@ import {
   Lightbulb,
   Link2,
   Loader2,
+  Moon,
   PenTool,
   Plus,
+  Search,
   Sigma,
   Sparkles,
+  Sun,
   Trash2,
   X,
   ZoomIn,
@@ -109,6 +112,31 @@ interface ReaderWorkspaceProps {
 }
 
 type SideTab = 'assist' | 'connections' | 'notes';
+
+const READER_PAGES_STORAGE_KEY = 'gf_reader_pages';
+const READER_PDF_DARK_KEY = 'gf_reader_pdf_dark';
+
+function loadSavedReaderPages(): Record<string, number> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(READER_PAGES_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : {};
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveReaderPage(docId: string, page: number): void {
+  if (typeof window === 'undefined' || !docId || page < 1) return;
+  try {
+    const map = loadSavedReaderPages();
+    map[docId] = page;
+    window.localStorage.setItem(READER_PAGES_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 let readerPdfJsPromise: Promise<typeof import('pdfjs-dist')> | null = null;
 
@@ -244,13 +272,39 @@ export function ReaderWorkspace({
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [pdfPage, setPdfPage] = useState(1);
+  const [pageInputDraft, setPageInputDraft] = useState('1');
   const [pdfTotalPages, setPdfTotalPages] = useState(1);
   const [pdfScale, setPdfScale] = useState(1.2);
+  const [pdfDarkFilter, setPdfDarkFilter] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      const saved = window.localStorage.getItem(READER_PDF_DARK_KEY);
+      if (saved === '1') return true;
+      if (saved === '0') return false;
+    } catch {
+      // ignore storage errors
+    }
+    return document.documentElement.classList.contains('dark');
+  });
+  const [docSearchOpen, setDocSearchOpen] = useState(false);
+  const [docSearchQuery, setDocSearchQuery] = useState('');
+  const [docSearchIndex, setDocSearchIndex] = useState(0);
   const [pdfHasBlob, setPdfHasBlob] = useState(false);
   const [pdfLoading, setPdfLoading] = useState(false);
   const [pdfRenderErr, setPdfRenderErr] = useState<string | null>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const pdfDocRef = useRef<any>(null);
+  const lastRestoredDocIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    setPageInputDraft(String(pdfPage));
+  }, [pdfPage]);
+
+  useEffect(() => {
+    if (activeDoc?.id && activeDoc.fileType === 'pdf' && lastRestoredDocIdRef.current === activeDoc.id) {
+      saveReaderPage(activeDoc.id, pdfPage);
+    }
+  }, [activeDoc?.id, activeDoc?.fileType, pdfPage]);
 
   useEffect(() => {
     if (!targetLocation) return;
@@ -275,6 +329,23 @@ export function ReaderWorkspace({
       pdfDocRef.current = null;
       setPdfHasBlob(false);
       return;
+    }
+
+    const explicitPageMatch = targetLocation
+      ? /(?:第\s*(\d+)\s*页|Page\s*(\d+))/i.exec(targetLocation)
+      : null;
+    const explicitPage = explicitPageMatch
+      ? Number.parseInt(explicitPageMatch[1] ?? explicitPageMatch[2], 10)
+      : NaN;
+    if (lastRestoredDocIdRef.current !== activeDoc.id) {
+      lastRestoredDocIdRef.current = activeDoc.id;
+      if (Number.isFinite(explicitPage) && explicitPage >= 1) {
+        setPdfPage(explicitPage);
+      } else {
+        const savedMap = loadSavedReaderPages();
+        const savedPage = savedMap[activeDoc.id];
+        setPdfPage(typeof savedPage === 'number' && savedPage >= 1 ? savedPage : 1);
+      }
     }
 
     setPdfLoading(true);
@@ -428,6 +499,89 @@ export function ReaderWorkspace({
     [courseDocs, documents, activeDoc?.id]
   );
 
+  const docSearchMatches = useMemo(() => {
+    const q = docSearchQuery.trim().toLowerCase();
+    if (!activeDoc || !q) return [] as Array<{ page?: number; location: string; snippet: string }>;
+    const hits: Array<{ page?: number; location: string; snippet: string }> = [];
+    const buildSnippet = (text: string, idx: number) => {
+      const clean = text.replace(/\s+/g, ' ');
+      const start = Math.max(0, idx - 22);
+      const end = Math.min(clean.length, idx + q.length + 54);
+      return `${start > 0 ? '…' : ''}${clean.slice(start, end)}${end < clean.length ? '…' : ''}`;
+    };
+
+    if (activeDoc.fileType === 'pdf' && activeDoc.pageTexts && activeDoc.pageTexts.length > 0) {
+      for (const pt of activeDoc.pageTexts) {
+        const lower = pt.text.toLowerCase();
+        const idx = lower.indexOf(q);
+        if (idx >= 0) {
+          hits.push({
+            page: pt.page,
+            location: lang === 'en' ? `Page ${pt.page}` : `第 ${pt.page} 页`,
+            snippet: buildSnippet(pt.text, idx),
+          });
+        }
+      }
+      return hits;
+    }
+
+    for (const chunk of activeDoc.chunks) {
+      const lower = chunk.text.toLowerCase();
+      const idx = lower.indexOf(q);
+      if (idx >= 0) {
+        const pm = /(?:第\s*(\d+)\s*页|Page\s*(\d+))/i.exec(chunk.location);
+        const page = pm ? Number.parseInt(pm[1] ?? pm[2], 10) : undefined;
+        hits.push({
+          page: page && Number.isFinite(page) ? page : undefined,
+          location: chunk.location,
+          snippet: buildSnippet(chunk.text, idx),
+        });
+      }
+    }
+    return hits;
+  }, [activeDoc, docSearchQuery, lang]);
+
+  useEffect(() => {
+    setDocSearchIndex(0);
+    const first = docSearchMatches[0];
+    if (first?.page && activeDoc?.fileType === 'pdf') {
+      setPdfPage(Math.min(Math.max(1, first.page), pdfTotalPages));
+    }
+  }, [docSearchQuery, activeDoc?.id]);
+
+  const jumpToSearchMatch = (nextIdx: number) => {
+    if (docSearchMatches.length === 0) return;
+    const wrapped = (nextIdx + docSearchMatches.length) % docSearchMatches.length;
+    setDocSearchIndex(wrapped);
+    const match = docSearchMatches[wrapped];
+    if (match?.page && activeDoc?.fileType === 'pdf') {
+      setPdfPage(Math.min(Math.max(1, match.page), pdfTotalPages));
+    }
+  };
+
+  const togglePdfDarkFilter = () => {
+    setPdfDarkFilter((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(READER_PDF_DARK_KEY, next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const commitPageJump = () => {
+    const parsed = Number.parseInt(pageInputDraft.trim(), 10);
+    if (Number.isFinite(parsed)) {
+      const clamped = Math.min(Math.max(1, parsed), Math.max(1, pdfTotalPages));
+      setPdfPage(clamped);
+      setPageInputDraft(String(clamped));
+    } else {
+      setPageInputDraft(String(pdfPage));
+    }
+  };
+
   const captureBrowserSelection = useCallback(() => {
     const sel = window.getSelection()?.toString().trim();
     if (sel && sel.length >= 3) {
@@ -566,8 +720,25 @@ export function ReaderWorkspace({
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
               </button>
-              <span className="px-1.5 font-mono text-[11px] font-medium text-[#1c1917]">
-                {pdfPage}/{pdfTotalPages}
+              <span className="inline-flex items-center px-1 font-mono text-[11px] font-medium text-[#1c1917]">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={pageInputDraft}
+                  onChange={(e) => setPageInputDraft(e.target.value.replace(/[^\d]/g, ''))}
+                  onBlur={commitPageJump}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitPageJump();
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  title={t.readerJumpPageTitle}
+                  aria-label={t.readerJumpPageTitle}
+                  className="w-7 rounded bg-transparent text-center font-mono text-[11px] font-medium text-[#1c1917] focus:bg-white focus:outline-none"
+                />
+                <span className="text-[#9b938b]">/{pdfTotalPages}</span>
               </span>
               <button
                 type="button"
@@ -594,10 +765,37 @@ export function ReaderWorkspace({
                   >
                     <ZoomIn className="h-3.5 w-3.5" />
                   </button>
+                  <button
+                    type="button"
+                    onClick={togglePdfDarkFilter}
+                    title={t.readerPdfDarkToggle}
+                    aria-pressed={pdfDarkFilter}
+                    className={`rounded p-0.5 transition-colors cursor-pointer ${
+                      pdfDarkFilter
+                        ? 'bg-[#1c1917] text-white'
+                        : 'text-[#44403c] hover:bg-white'
+                    }`}
+                  >
+                    {pdfDarkFilter ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+                  </button>
                 </>
               )}
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={() => setDocSearchOpen((v) => !v)}
+            title={t.readerSearchTitle}
+            aria-label={t.readerSearchTitle}
+            className={`inline-flex h-8 w-8 items-center justify-center rounded-full border transition-colors cursor-pointer ${
+              docSearchOpen
+                ? 'border-[#1c1917] bg-[#1c1917] text-white'
+                : 'border-[#e7e0d9] bg-[#faf6f2] text-[#1c1917] hover:border-[#1c1917]'
+            }`}
+          >
+            <Search className="h-3.5 w-3.5" />
+          </button>
 
           <button
             type="button"
@@ -631,6 +829,74 @@ export function ReaderWorkspace({
         </div>
       </header>
 
+      {docSearchOpen && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#e7e0d9] bg-[#fcfaf7] px-4 py-2 animate-ea-fade-in">
+          <div className="flex min-w-[200px] flex-1 items-center gap-2 rounded-full border border-[#e7e0d9] bg-white px-3 py-1">
+            <Search className="h-3.5 w-3.5 shrink-0 text-[#9b938b]" />
+            <input
+              type="text"
+              autoFocus
+              value={docSearchQuery}
+              onChange={(e) => setDocSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setDocSearchOpen(false);
+                  setDocSearchQuery('');
+                } else if (e.key === 'Enter') {
+                  e.preventDefault();
+                  jumpToSearchMatch(docSearchIndex + (e.shiftKey ? -1 : 1));
+                }
+              }}
+              placeholder={t.readerSearchPlaceholder}
+              className="min-w-0 flex-1 bg-transparent text-xs text-[#1c1917] placeholder:text-[#9b938b] focus:outline-none"
+            />
+            {docSearchQuery.trim() && (
+              <span className="shrink-0 font-mono text-[10.5px] text-[#78716c]">
+                {docSearchMatches.length > 0
+                  ? `${docSearchIndex + 1}/${docSearchMatches.length}`
+                  : t.readerSearchNoMatch}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={docSearchMatches.length === 0}
+              onClick={() => jumpToSearchMatch(docSearchIndex - 1)}
+              className="rounded-full border border-[#e7e0d9] bg-white p-1 text-[#44403c] hover:border-[#1c1917] disabled:opacity-35 cursor-pointer"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={docSearchMatches.length === 0}
+              onClick={() => jumpToSearchMatch(docSearchIndex + 1)}
+              className="rounded-full border border-[#e7e0d9] bg-white p-1 text-[#44403c] hover:border-[#1c1917] disabled:opacity-35 cursor-pointer"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDocSearchOpen(false);
+                setDocSearchQuery('');
+              }}
+              className="rounded-full p-1 text-[#78716c] hover:bg-[#efeae4] hover:text-[#1c1917] cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {docSearchMatches[docSearchIndex] && (
+            <div className="w-full truncate text-[11px] text-[#6e6760]">
+              <span className="font-mono text-[#9b938b]">
+                [{docSearchMatches[docSearchIndex].location}]
+              </span>{' '}
+              {docSearchMatches[docSearchIndex].snippet}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="relative flex min-h-0 min-w-0 w-full flex-1 flex-col overflow-hidden lg:flex-row">
         <div
           onMouseUp={captureBrowserSelection}
@@ -653,7 +919,15 @@ export function ReaderWorkspace({
                 )}
                 {pdfHasBlob && !pdfLoading && (
                   <div className="flex justify-center overflow-x-auto rounded-2xl border border-[#e7e0d9] bg-[#ebe5de] p-3 sm:p-5">
-                    <canvas ref={canvasRef} className="rounded-lg bg-white shadow-md" />
+                    <canvas
+                      ref={canvasRef}
+                      style={
+                        pdfDarkFilter
+                          ? { filter: 'invert(0.88) hue-rotate(180deg) brightness(0.95) contrast(0.92)' }
+                          : undefined
+                      }
+                      className="rounded-lg bg-white shadow-md transition-[filter] duration-200"
+                    />
                   </div>
                 )}
 

@@ -173,6 +173,7 @@ export default function App() {
     saveStudioArtifact,
     selectCourse,
     createCourse,
+    updateCourse,
     deleteCourse,
     openDocumentInReader,
     getDocumentBlob,
@@ -215,6 +216,9 @@ export default function App() {
     runExam,
     generateExamQuestionFromBrain,
     addCustomQuestion,
+    updateExamQuestion,
+    deleteExamQuestion,
+    runAllUnpassedExams,
     selectQuestion,
     focusMessage,
     clearHighlightedMessage,
@@ -477,14 +481,50 @@ export default function App() {
 
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 'k') {
         e.preventDefault();
         setQuickSearchOpen((v) => !v);
+        return;
+      }
+      if (e.shiftKey) return;
+      if (key === ',') {
+        e.preventDefault();
+        setSettingsOpen((v) => !v);
+      } else if (key === '1') {
+        e.preventDefault();
+        setActiveView('today');
+        closeChatHistoryNow();
+      } else if (key === '2') {
+        e.preventDefault();
+        setActiveView('courses');
+        closeChatHistoryNow();
+      } else if (key === '3') {
+        e.preventDefault();
+        setActiveView('reader');
+        closeChatHistoryNow();
+      } else if (key === '4') {
+        e.preventDefault();
+        setActiveView('apprentice');
+        closeChatHistoryNow();
+      } else if (key === 'n') {
+        e.preventDefault();
+        if (activeView === 'apprentice') {
+          setNewModalOpen(true);
+        } else {
+          startNewHomeConversation();
+          closeChatHistoryNow();
+        }
+      } else if (key === 'b' && activeView === 'apprentice' && activeSessionId) {
+        e.preventDefault();
+        setUserToggledBrain(true);
+        setBrainPanelOpen((v) => !v);
       }
     };
     window.addEventListener('keydown', onGlobalKeyDown);
     return () => window.removeEventListener('keydown', onGlobalKeyDown);
-  }, []);
+  }, [activeView, activeSessionId, setActiveView, startNewHomeConversation]);
 
   useEffect(() => {
     if (!sessionCourseMenuOpen) return;
@@ -956,7 +996,7 @@ export default function App() {
                     setActiveView(item.id);
                     if (!isChatNav) closeChatHistoryNow();
                   }}
-                  title={item.label}
+                  title={`${item.label} (Ctrl+${VIEW_ORDER[item.id] + 1})`}
                   className={`relative flex w-11 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 transition-all duration-200 active:scale-95 cursor-pointer ${
                     active
                       ? 'bg-[#1c1917] text-white copilot-card-shadow'
@@ -1044,7 +1084,7 @@ export default function App() {
                 type="button"
                 disabled={!activeSession}
                 onClick={toggleBrainPanel}
-                title={t.railBrain}
+                title={`${t.railBrain} (Ctrl+B)`}
                 className={`relative flex h-9 w-9 items-center justify-center rounded-xl transition-all duration-200 active:scale-95 disabled:opacity-35 cursor-pointer ${
                   effectiveBrainOpen
                     ? 'bg-white text-[#1c1917] copilot-card-shadow'
@@ -1168,11 +1208,11 @@ export default function App() {
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
-            title={t.railSettings(
+            title={`${t.railSettings(
               settings.mode === 'demo'
                 ? t.demoModeShort
                 : settings.model || t.configuredModelFallback
-            )}
+            )} (Ctrl+,)`}
             className="relative flex h-8 w-8 items-center justify-center rounded-full bg-[#1c1917] text-white transition-all duration-200 hover:bg-[#332e2b] active:scale-95 cursor-pointer"
           >
             <Settings className="h-4 w-4" />
@@ -1401,7 +1441,11 @@ export default function App() {
             onCreateCourse={async (params) => {
               await createCourse(params);
             }}
+            onUpdateCourse={updateCourse}
             onDeleteCourse={deleteCourse}
+            onAddReviewCard={async (params) => {
+              await addReviewCardFromChat(params);
+            }}
             onRemoveDocument={removeDocument}
             onOpenDocument={openDocumentInReader}
             onLaunchApprenticeFromDoc={async (courseId, documentId) => {
@@ -2016,8 +2060,11 @@ export default function App() {
                       onOpenLinkedCapture={(captureId) => openCaptureInspector(captureId)}
                       onSelectQuestion={selectQuestion}
                       onRunExam={(q) => void runExam(q)}
+                      onRunAllUnpassed={() => void runAllUnpassedExams()}
                       onGenerateFromBrain={() => void generateExamQuestionFromBrain()}
                       onAddCustomQuestion={(q) => void addCustomQuestion(q)}
+                      onUpdateQuestion={(qid, patch) => void updateExamQuestion(qid, patch)}
+                      onDeleteQuestion={(qid) => void deleteExamQuestion(qid)}
                       onTraceMessage={(msgId) => focusMessage(msgId)}
                       onHighlightNode={(nodeId) => {
                         setBrainPanelOpen(true);

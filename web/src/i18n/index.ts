@@ -436,6 +436,22 @@ export interface Translations {
   sessionCourseUnlinked: string;
   sessionCourseLinkTitle: string;
   sessionCourseUnlink: string;
+  // Exam, Reader PDF, Course Edit & Capture Filter
+  examRunAllBtn: (n: number) => string;
+  examEditQuestion: string;
+  examDeleteQuestion: string;
+  examGrowthLabel: (prev: number, next: number) => string;
+  examFixedMisconception: (summary: string) => string;
+  readerPdfDarkToggle: string;
+  readerSearchTitle: string;
+  readerSearchPlaceholder: string;
+  readerSearchNoMatch: string;
+  readerJumpPageTitle: string;
+  courseEditTitle: string;
+  courseEditSave: string;
+  captureFilterAll: string;
+  captureFilterPending: string;
+  captureFilterVerified: string;
 }
 
 const zh: Translations = {
@@ -881,6 +897,21 @@ const zh: Translations = {
   sessionCourseUnlinked: '未关联课程',
   sessionCourseLinkTitle: '关联课程',
   sessionCourseUnlink: '取消关联',
+  examRunAllBtn: (n) => `一键全考 (${n})`,
+  examEditQuestion: '编辑考题',
+  examDeleteQuestion: '删除考题',
+  examGrowthLabel: (prev, next) => `${prev} → ${next}`,
+  examFixedMisconception: (summary) => `已修复原漏洞：${summary}`,
+  readerPdfDarkToggle: 'PDF 暗色护眼',
+  readerSearchTitle: '文档内搜索',
+  readerSearchPlaceholder: '搜索当前文档关键词…',
+  readerSearchNoMatch: '无匹配',
+  readerJumpPageTitle: '输入页码直达',
+  courseEditTitle: '编辑课程',
+  courseEditSave: '保存',
+  captureFilterAll: '全部',
+  captureFilterPending: '待核对',
+  captureFilterVerified: '已核验',
 };
 
 const en: Translations = {
@@ -1326,6 +1357,21 @@ const en: Translations = {
   sessionCourseUnlinked: 'No course',
   sessionCourseLinkTitle: 'Link course',
   sessionCourseUnlink: 'Unlink course',
+  examRunAllBtn: (n) => `Test All (${n})`,
+  examEditQuestion: 'Edit question',
+  examDeleteQuestion: 'Delete question',
+  examGrowthLabel: (prev, next) => `${prev} → ${next}`,
+  examFixedMisconception: (summary) => `Fixed prior flaw: ${summary}`,
+  readerPdfDarkToggle: 'PDF dark eye-care',
+  readerSearchTitle: 'Search in document',
+  readerSearchPlaceholder: 'Search in this document…',
+  readerSearchNoMatch: 'No matches',
+  readerJumpPageTitle: 'Jump to page',
+  courseEditTitle: 'Edit Course',
+  courseEditSave: 'Save',
+  captureFilterAll: 'All',
+  captureFilterPending: 'To Check',
+  captureFilterVerified: 'Verified',
 };
 
 const DICTIONARIES: Record<AppLanguage, Translations> = { zh, en };
