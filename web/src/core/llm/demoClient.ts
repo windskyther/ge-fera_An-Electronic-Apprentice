@@ -92,6 +92,8 @@ export class DemoSimulatorClient implements LLMClient {
     let rawResult: unknown;
     if (sys.includes('多模态板书识别与核对引擎')) {
       rawResult = this.simulateBoardCapture(user);
+    } else if (sys.includes('学习成果润色编辑')) {
+      rawResult = this.simulateStudioPolish(user);
     } else if (sys.includes('手写推导诊断引擎')) {
       rawResult = this.simulateSketchCheck(user);
     } else if (sys.includes('中枢学习助手与智能路由器')) {
@@ -1099,6 +1101,39 @@ export class DemoSimulatorClient implements LLMClient {
       apprenticeStarterMessage: null,
       actionLabel: null,
     };
+  }
+
+  private simulateStudioPolish(userContent: string): { contentMarkdown: string } {
+    const markerZh = '待润色草稿：';
+    const markerEn = 'Draft Markdown:';
+    const isEn = userContent.includes(markerEn) && !userContent.includes(markerZh);
+    const body = extractUserBlock(userContent, isEn ? markerEn : markerZh).trim();
+    const headingCount = (body.match(/^##\s+/gm) ?? []).length;
+    const citationCount = new Set(body.match(/`\[\d+\]`/g) ?? []).size;
+
+    const lines = body.split('\n');
+    const titleIdx = lines.findIndex((l) => l.startsWith('# '));
+    const summaryBlock = isEn
+      ? [
+          '',
+          '> **Key Takeaways (Polished Summary)**',
+          `> - Synthesizes **${Math.max(1, headingCount)}** structured section(s) with **${citationCount}** traceable citation marker(s) preserved.`,
+          '> - Focus review on high-risk boundary conditions, worked formulas, and flagged exam pitfalls first.',
+          '',
+        ]
+      : [
+          '',
+          '> **核心速览（AI 润色）**',
+          `> - 已整理为 **${Math.max(1, headingCount)}** 个结构化复习板块，完整保留 **${citationCount}** 处可溯源引用标记。`,
+          '> - 建议优先过一遍标注的易错边界、核验公式与闭卷排雷记录，再对照来源巩固细节。',
+          '',
+        ];
+
+    if (titleIdx >= 0) {
+      lines.splice(titleIdx + 1, 0, ...summaryBlock);
+      return { contentMarkdown: lines.join('\n').trim() };
+    }
+    return { contentMarkdown: [...summaryBlock.slice(1), body].join('\n').trim() };
   }
 
   private simulateBoardCapture(userContent: string) {

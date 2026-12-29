@@ -1,5 +1,7 @@
+import { z } from 'zod';
 import type { ApprenticeBrain } from '../brain/schema.js';
 import type { ReferenceDocument } from '../documents/chunker.js';
+import type { LLMClient } from '../llm/client.js';
 import type {
   ArtifactCitation,
   ArtifactKind,
@@ -8,6 +10,51 @@ import type {
   StudyArtifact,
   StudyCapture,
 } from './types.js';
+
+export const StudioPolishSchema = z.object({
+  contentMarkdown: z.string().min(1),
+});
+
+/**
+ * Uses the configured LLM to synthesize and polish an assembled study artifact into
+ * a cohesive, well-structured Markdown guide while strictly preserving `[n]` citations
+ * and LaTeX math expressions.
+ */
+export async function polishStudioArtifactWithLLM(
+  client: LLMClient,
+  params: {
+    artifact: StudyArtifact;
+    courseName: string;
+    language?: 'zh' | 'en';
+  }
+): Promise<StudyArtifact> {
+  const isEn = params.language === 'en';
+  const systemPrompt = isEn
+    ? '你是「学习成果润色编辑」（Study Artifact Editor）。Please polish and organize the following Markdown study artifact into a clear, cohesive, exam-ready document. STRICT RULES: (1) Preserve ALL `[n]` citation markers accurately without inventing or dropping them. (2) Preserve ALL LaTeX math (`$...$` / `$$...$$`) and code blocks verbatim. (3) Do NOT fabricate facts not grounded in the draft. (4) Add a brief 2-3 bullet executive takeaway at the top. Return ONLY valid JSON: {"contentMarkdown": "..."}.'
+    : '你是「学习成果润色编辑」。请将以下由课程资料、板书核验、精读批注与小悟错题拼接而成的 Markdown 草稿润色为结构清晰、连贯紧凑、可直接打印复习的成品文档。严格要求：(1) 完整保留所有 `[n]` 来源引用编号，不得捏造或删除引用；(2) 完整保留所有 LaTeX 公式（`$...$` / `$$...$$`）与代码块；(3) 严禁编造草稿中不存在的事实；(4) 在开头提炼一段 2～3 条的「核心速览」。只返回合法 JSON：{"contentMarkdown": "..."}。';
+
+  const userPrompt = isEn
+    ? `Course: ${params.courseName}\nTitle: ${params.artifact.title}\n\nDraft Markdown:\n${params.artifact.contentMarkdown}`
+    : `课程：${params.courseName}\n标题：${params.artifact.title}\n\n待润色草稿：\n${params.artifact.contentMarkdown}`;
+
+  const parsed = await client.completeJson(
+    [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+    StudioPolishSchema,
+    { temperature: 0.25 }
+  );
+
+  const now = Date.now();
+  return {
+    ...params.artifact,
+    id: `art_pol_${now}_${Math.random().toString(36).slice(2, 6)}`,
+    contentMarkdown: parsed.contentMarkdown.trim(),
+    createdAt: now,
+    updatedAt: now,
+  };
+}
 
 export interface StudioSessionInput {
   id: string;

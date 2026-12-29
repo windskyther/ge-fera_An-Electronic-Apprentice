@@ -3,6 +3,7 @@ import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import { Check, Copy } from 'lucide-react';
 import { useI18n } from '../../i18n/index.js';
+import { MermaidBlock } from './MermaidBlock.js';
 
 interface RichStudyTextProps {
   content: string;
@@ -384,6 +385,9 @@ export const RichStudyText = memo(function RichStudyText({
       {blocks.map((block, idx) => {
         switch (block.type) {
           case 'code':
+            if (block.lang.trim().toLowerCase() === 'mermaid') {
+              return <MermaidBlock key={idx} code={block.code} />;
+            }
             return <CodeBlock key={idx} lang={block.lang} code={block.code} />;
 
           case 'math':

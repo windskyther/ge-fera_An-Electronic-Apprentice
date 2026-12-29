@@ -17,6 +17,7 @@ import {
   applyNativeWebSearchParams,
   applyUncertainSpanFix,
   buildApprenticeTeachMessages,
+  buildCourseCompositeBrain,
   buildStudyMaterialDigest,
   buildTraceableStudioArtifact,
   chunkDocumentSections,
@@ -43,6 +44,9 @@ import {
   findCrossCourseConnections,
   flushOfflineQueue,
   formatPairingCode,
+  parsePptxArrayBuffer,
+  polishStudioArtifactWithLLM,
+  resolveWeakSessionsFromDiagnosis,
   generateEcdhKeyPair,
   getMessageText,
   HomeRouteDecisionSchema,
@@ -2037,5 +2041,143 @@ describe('ge-fēra cross-course knowledge search, SM-2 review, and reader assist
         expect(userContent.some((p) => p.type === 'image_url')).toBe(true);
       }
     }
+  });
+
+  it('parses .pptx slide archives in numeric order and preserves speaker notes', () => {
+    const slide1 =
+      '<p:sld><p:cSld><p:spTree><p:sp><p:txBody>' +
+      '<a:p><a:r><a:t>Merge Sort Overview</a:t></a:r></a:p>' +
+      '<a:p><a:r><a:t>Time: O(n log n)</a:t></a:r></a:p>' +
+      '</p:txBody></p:sp></p:spTree></p:cSld></p:sld>';
+    const slide2 =
+      '<p:sld><p:cSld><p:spTree><p:sp><p:txBody>' +
+      '<a:p><a:r><a:t>Divide &amp; Conquer</a:t></a:r></a:p>' +
+      '</p:txBody></p:sp></p:spTree></p:cSld></p:sld>';
+    const notes1 =
+      '<p:notes><p:cSld><p:spTree><p:sp><p:txBody>' +
+      '<a:p><a:r><a:t>1</a:t></a:r></a:p>' +
+      '<a:p><a:r><a:t>Remember stability condition.</a:t></a:r></a:p>' +
+      '</p:txBody></p:sp></p:spTree></p:cSld></p:notes>';
+
+    const zipped = zipSync({
+      'ppt/slides/slide2.xml': strToU8(slide2),
+      'ppt/slides/slide1.xml': strToU8(slide1),
+      'ppt/notesSlides/notesSlide1.xml': strToU8(notes1),
+    });
+
+    const draft = parsePptxArrayBuffer(zipped, 'algo-week2.pptx');
+    expect(draft.fileType).toBe('pptx');
+    expect(draft.pageCount).toBe(2);
+    expect(draft.pageTexts?.[0].page).toBe(1);
+    expect(draft.pageTexts?.[0].text).toContain('Merge Sort Overview');
+    expect(draft.pageTexts?.[0].text).toContain('Remember stability condition.');
+    expect(draft.pageTexts?.[0].text).not.toMatch(/\n1\n/);
+    expect(draft.pageTexts?.[1].page).toBe(2);
+    expect(draft.pageTexts?.[1].text).toContain('Divide & Conquer');
+  });
+
+  it('merges course sessions into a composite brain and attributes weak sessions accurately', () => {
+    const course = {
+      id: 'c_ds',
+      name: '数据结构',
+      category: 'stem' as const,
+      accentColor: '#b45309',
+      description: '',
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    const brainA = applyExtractionPatch(
+      createEmptyBrain('排序', '小悟', 's1'),
+      {
+        upsertConcepts: [
+          { label: '归并排序', understanding: '分治合并有序子数组', confidence: 0.9, status: 'solid' },
+        ],
+        upsertRules: [
+          { statement: '归并排序是稳定排序', condition: '合并时相等取左元素', relatedConceptLabels: ['归并排序'] },
+        ],
+        removeRuleIds: [],
+        upsertGaps: [],
+        resolveGapIds: [],
+        extractionNotes: '',
+      },
+      'm_sort_1'
+    );
+
+    const brainB = applyExtractionPatch(
+      createEmptyBrain('图论', '小悟', 's2'),
+      {
+        upsertConcepts: [
+          { label: 'Dijkstra', understanding: '贪心求单源最短路', confidence: 0.4, status: 'flawed' },
+        ],
+        upsertRules: [
+          { statement: 'Dijkstra 可处理负权边', condition: '任意有向图', relatedConceptLabels: ['Dijkstra'] },
+        ],
+        removeRuleIds: [],
+        upsertGaps: [{ question: '负权边为何破坏贪心性质？', relatedConceptLabels: ['Dijkstra'] }],
+        resolveGapIds: [],
+        extractionNotes: '',
+      },
+      'm_graph_1'
+    );
+
+    const composite = buildCourseCompositeBrain(course, [
+      { id: 'sess_sort', title: '排序专题', brain: brainA },
+      { id: 'sess_graph', title: '最短路专题', brain: brainB },
+    ]);
+
+    expect(composite.includedSessions).toHaveLength(2);
+    expect(composite.brain.concepts).toHaveLength(2);
+    expect(composite.brain.rules).toHaveLength(2);
+    expect(composite.brain.gaps).toHaveLength(1);
+
+    const flawedRuleId = composite.brain.rules.find((r) => r.statement.includes('负权边'))!.id;
+    const weak = resolveWeakSessionsFromDiagnosis([], [flawedRuleId], composite);
+    expect(weak).toEqual([{ sessionId: 'sess_graph', sessionTitle: '最短路专题' }]);
+  });
+
+  it('polishes studio artifacts via LLM while preserving traceable citations', async () => {
+    const course = {
+      id: 'c_os',
+      name: '操作系统',
+      category: 'stem' as const,
+      accentColor: '#0f766e',
+      description: '',
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const draft = buildTraceableStudioArtifact({
+      course,
+      kind: 'review_guide',
+      documents: [],
+      annotations: [
+        {
+          id: 'ann_1',
+          courseId: course.id,
+          documentId: 'doc_1',
+          documentName: 'os.pdf',
+          location: '第 3 页',
+          quote: '死锁四个必要条件',
+          note: '互斥、占有且等待、不可抢占、循环等待',
+          kind: 'term' as const,
+          isTerm: true,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      captures: [],
+      sessions: [],
+      language: 'zh',
+    });
+
+    const polished = await polishStudioArtifactWithLLM(new DemoSimulatorClient(), {
+      artifact: draft,
+      courseName: course.name,
+      language: 'zh',
+    });
+    expect(polished.id.startsWith('art_pol_')).toBe(true);
+    expect(polished.contentMarkdown).toContain('核心速览');
+    expect(polished.contentMarkdown).toContain('`[1]`');
+    expect(polished.contentMarkdown).toContain('死锁四个必要条件');
   });
 });

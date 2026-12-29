@@ -683,6 +683,10 @@ html.dark .gf-code-block {
   background-color: #12100e !important;
   border-color: #2f2a25 !important;
 }
+html.dark .gf-mermaid-block {
+  background-color: #1c1916 !important;
+  border-color: #342f2a !important;
+}
 
 /* Soft shadows tuned for dark surfaces */
 html.dark .copilot-composer-shadow {

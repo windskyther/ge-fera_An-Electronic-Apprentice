@@ -475,6 +475,31 @@ export interface Translations {
   settingsBackupFailed: (msg: string) => string;
   // Web Search Micro-Status
   homeSearchingWeb: string;
+  // Studio Polish & History
+  studioPolish: string;
+  studioPolishing: string;
+  studioHistoryLabel: string;
+  studioPolishedBadge: string;
+  // Reader Outline & Fit Width
+  readerTocTitle: string;
+  readerFitWidth: string;
+  readerSlideLabel: (n: number) => string;
+  // Course Comprehensive Exam
+  courseExamBtn: string;
+  courseExamTitle: string;
+  courseExamSubtitle: (sessions: number, concepts: number, rules: number) => string;
+  courseExamEmpty: string;
+  courseExamGenerate: string;
+  courseExamGenerating: string;
+  courseExamRunAll: string;
+  courseExamAvgScore: (score: number) => string;
+  courseExamWeakTopics: string;
+  courseExamGoFix: string;
+  // Mermaid
+  mermaidShowDiagram: string;
+  mermaidShowSource: string;
+  mermaidDownloadSvg: string;
+  mermaidRenderFallback: string;
 }
 
 const zh: Translations = {
@@ -703,7 +728,7 @@ const zh: Translations = {
   courseColorLabel: '颜色',
   courseCreateConfirm: '创建',
   courseImportBtn: '导入',
-  courseImportEmptyBtn: '导入 PDF / Word / Markdown',
+  courseImportEmptyBtn: '导入 PDF / Word / PPT / Markdown',
   courseApprenticeBtn: '电子学生',
   courseTabDocs: '资料',
   courseTabAnnotations: '批注',
@@ -955,6 +980,28 @@ const zh: Translations = {
   settingsBackupExported: '已导出全量工作区备份 (.json)',
   settingsBackupFailed: (msg) => `恢复失败：${msg}`,
   homeSearchingWeb: '联网检索中…',
+  studioPolish: 'AI 润色',
+  studioPolishing: '润色中…',
+  studioHistoryLabel: '已保存版本',
+  studioPolishedBadge: 'AI 润色',
+  readerTocTitle: '目录大纲',
+  readerFitWidth: '适合宽度',
+  readerSlideLabel: (n) => `第 ${n} 页`,
+  courseExamBtn: '综合模拟考',
+  courseExamTitle: '课程综合模拟考',
+  courseExamSubtitle: (sessions, concepts, rules) =>
+    `已聚合 ${sessions} 个课题 · ${concepts} 概念 · ${rules} 规则`,
+  courseExamEmpty: '请先在课程下至少教完 1 个小悟课题',
+  courseExamGenerate: '生成综合卷',
+  courseExamGenerating: '组卷中…',
+  courseExamRunAll: '一键闭卷全考',
+  courseExamAvgScore: (score) => `综合均分 ${score}`,
+  courseExamWeakTopics: '薄弱课题定位',
+  courseExamGoFix: '去补课 →',
+  mermaidShowDiagram: '图表',
+  mermaidShowSource: '源码',
+  mermaidDownloadSvg: '下载 SVG',
+  mermaidRenderFallback: '图表语法解析失败，已显示源码',
 };
 
 const en: Translations = {
@@ -1183,7 +1230,7 @@ const en: Translations = {
   courseColorLabel: 'Color',
   courseCreateConfirm: 'Create',
   courseImportBtn: 'Import',
-  courseImportEmptyBtn: 'Import PDF / Word / Markdown',
+  courseImportEmptyBtn: 'Import PDF / Word / PPT / Markdown',
   courseApprenticeBtn: 'AI Student',
   courseTabDocs: 'Files',
   courseTabAnnotations: 'Notes',
@@ -1435,6 +1482,28 @@ const en: Translations = {
   settingsBackupExported: 'Exported full workspace backup (.json)',
   settingsBackupFailed: (msg) => `Restore failed: ${msg}`,
   homeSearchingWeb: 'Searching web…',
+  studioPolish: 'AI Polish',
+  studioPolishing: 'Polishing…',
+  studioHistoryLabel: 'Saved',
+  studioPolishedBadge: 'Polished',
+  readerTocTitle: 'Outline',
+  readerFitWidth: 'Fit width',
+  readerSlideLabel: (n) => `Slide ${n}`,
+  courseExamBtn: 'Course Exam',
+  courseExamTitle: 'Course Comprehensive Exam',
+  courseExamSubtitle: (sessions, concepts, rules) =>
+    `Merged ${sessions} topics · ${concepts} concepts · ${rules} rules`,
+  courseExamEmpty: 'Teach at least 1 topic in this course first',
+  courseExamGenerate: 'Generate Exam',
+  courseExamGenerating: 'Generating…',
+  courseExamRunAll: 'Run All',
+  courseExamAvgScore: (score) => `Avg ${score}`,
+  courseExamWeakTopics: 'Weak Topics',
+  courseExamGoFix: 'Review Topic →',
+  mermaidShowDiagram: 'Diagram',
+  mermaidShowSource: 'Source',
+  mermaidDownloadSvg: 'Download SVG',
+  mermaidRenderFallback: 'Diagram syntax incomplete — showing source',
 };
 
 const DICTIONARIES: Record<AppLanguage, Translations> = { zh, en };

@@ -3,11 +3,12 @@ import {
   chunkDocumentSections,
   parseDocxArrayBuffer,
   parsePlainTextContent,
+  parsePptxArrayBuffer,
   type ParsedDocumentDraft,
   type RawDocumentSection,
 } from './chunker.js';
 
-export const ACCEPTED_DOCUMENT_EXTENSIONS = '.pdf,.docx,.txt,.md';
+export const ACCEPTED_DOCUMENT_EXTENSIONS = '.pdf,.docx,.pptx,.txt,.md';
 const MAX_PDF_PAGES = 120;
 
 export function isSupportedDocumentFile(file: File): boolean {
@@ -15,13 +16,14 @@ export function isSupportedDocumentFile(file: File): boolean {
   return (
     lower.endsWith('.pdf') ||
     lower.endsWith('.docx') ||
+    lower.endsWith('.pptx') ||
     lower.endsWith('.txt') ||
     lower.endsWith('.md')
   );
 }
 
 export function stripDocumentExtension(fileName: string): string {
-  return fileName.replace(/\.(pdf|docx|txt|md)$/i, '').trim();
+  return fileName.replace(/\.(pdf|docx|pptx|txt|md)$/i, '').trim();
 }
 
 let pdfjsLoaderPromise: Promise<typeof import('pdfjs-dist')> | null = null;
@@ -187,6 +189,9 @@ export async function parseUploadedFile(file: File): Promise<ParsedDocumentDraft
   if (lower.endsWith('.doc')) {
     throw new Error('暂不支持旧版 .doc 格式，请在 Word 或 WPS 中另存为 .docx 或 PDF 后上传。');
   }
+  if (lower.endsWith('.ppt')) {
+    throw new Error('暂不支持旧版 .ppt 格式，请在 PowerPoint 或 WPS 中另存为 .pptx 或 PDF 后上传。');
+  }
   if (lower.endsWith('.pdf')) {
     return parsePdfFile(file);
   }
@@ -194,10 +199,14 @@ export async function parseUploadedFile(file: File): Promise<ParsedDocumentDraft
     const buf = await file.arrayBuffer();
     return parseDocxArrayBuffer(buf, file.name);
   }
+  if (lower.endsWith('.pptx')) {
+    const buf = await file.arrayBuffer();
+    return parsePptxArrayBuffer(buf, file.name);
+  }
   if (lower.endsWith('.txt') || lower.endsWith('.md')) {
     const text = await file.text();
     return parsePlainTextContent(text, file.name);
   }
 
-  throw new Error(`不支持的文件类型「${file.name}」，请上传 PDF、Word（.docx）或 TXT/Markdown 文件。`);
+  throw new Error(`不支持的文件类型「${file.name}」，请上传 PDF、Word（.docx）、PPT（.pptx）或 TXT/Markdown 文件。`);
 }

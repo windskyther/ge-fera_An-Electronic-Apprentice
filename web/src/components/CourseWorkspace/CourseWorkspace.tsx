@@ -12,6 +12,7 @@ import {
   Edit3,
   FileText,
   FolderPlus,
+  GraduationCap,
   Loader2,
   Mic,
   NotebookPen,
@@ -24,10 +25,13 @@ import {
 import type {
   Course,
   CourseCategory,
+  ExamQuestion,
   ReferenceDocument,
   StudyAnnotation,
   StudyCapture,
 } from '@core/index.js';
+import type { CourseExamItemResult } from '../../store/useAppStore.js';
+import { CourseExamModal } from './CourseExamModal.js';
 import { useI18n } from '../../i18n/index.js';
 import {
   ACCEPTED_IMAGE_EXTENSIONS,
@@ -91,6 +95,14 @@ interface CourseWorkspaceProps {
   onOpenSession: (sessionId: string) => void;
   onCreateFreeTalkInCourse: (courseId: string) => Promise<void>;
   onOpenNewApprenticeModal: () => void;
+  onGenerateCourseExam?: (
+    courseId: string,
+    count?: number
+  ) => Promise<Array<ExamQuestion & { sourceSessionId?: string; sourceSessionTitle?: string }>>;
+  onRunCourseExamQuestion?: (
+    courseId: string,
+    question: ExamQuestion & { sourceSessionId?: string; sourceSessionTitle?: string }
+  ) => Promise<CourseExamItemResult>;
 }
 
 type CourseSubTab = 'docs' | 'annotations' | 'notes' | 'apprentice';
@@ -134,6 +146,8 @@ export function CourseWorkspace({
   onOpenSession,
   onCreateFreeTalkInCourse,
   onOpenNewApprenticeModal,
+  onGenerateCourseExam,
+  onRunCourseExamQuestion,
 }: CourseWorkspaceProps) {
   const { lang, t } = useI18n();
   const [subTab, setSubTab] = useState<CourseSubTab>('docs');
@@ -149,6 +163,7 @@ export function CourseWorkspace({
   const [editAnnIsTerm, setEditAnnIsTerm] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [editingCourseId, setEditingCourseId] = useState<string | null>(null);
+  const [courseExamOpen, setCourseExamOpen] = useState(false);
   const [captureFilter, setCaptureFilter] = useState<'all' | 'pending' | 'verified'>('all');
   const [reviewSavedId, setReviewSavedId] = useState<string | null>(null);
   const reviewTimerRef = useRef<number | null>(null);
@@ -1088,7 +1103,22 @@ export function CourseWorkspace({
 
               {subTab === 'apprentice' && (
                 <div className="space-y-3">
-                  <div className="flex justify-end gap-2">
+                  <div className="flex flex-wrap justify-end gap-2">
+                    {onGenerateCourseExam && onRunCourseExamQuestion && (
+                      <button
+                        type="button"
+                        disabled={
+                          !courseSessions.some(
+                            (s) => s.brain.concepts.length > 0 || s.brain.rules.length > 0
+                          )
+                        }
+                        onClick={() => setCourseExamOpen(true)}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50/80 px-3 py-1.5 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-100 disabled:opacity-40 cursor-pointer"
+                      >
+                        <GraduationCap className="h-3.5 w-3.5" />
+                        {t.courseExamBtn}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => void onCreateFreeTalkInCourse(activeCourse.id)}
@@ -1134,6 +1164,19 @@ export function CourseWorkspace({
           )}
         </div>
       </div>
+
+      {/* Course Comprehensive Exam Modal */}
+      {activeCourse && onGenerateCourseExam && onRunCourseExamQuestion && (
+        <CourseExamModal
+          open={courseExamOpen}
+          course={activeCourse}
+          sessions={courseSessions}
+          onClose={() => setCourseExamOpen(false)}
+          onGenerateQuestions={onGenerateCourseExam}
+          onRunQuestion={onRunCourseExamQuestion}
+          onJumpToSession={onOpenSession}
+        />
+      )}
 
       {/* Centered Standalone New Course Modal */}
       {createOpen && (

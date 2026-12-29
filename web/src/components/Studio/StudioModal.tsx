@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
   Edit3,
   Eye,
   FileOutput,
+  Loader2,
   Printer,
   RefreshCw,
+  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -29,8 +31,46 @@ interface StudioModalProps {
   annotations: StudyAnnotation[];
   captures: StudyCapture[];
   sessions: StudySession[];
+  artifacts?: StudyArtifact[];
   onClose: () => void;
   onSaveArtifact: (artifact: StudyArtifact) => Promise<void>;
+  onPolishArtifact?: (params: {
+    artifact: StudyArtifact;
+    courseName: string;
+  }) => Promise<StudyArtifact>;
+}
+
+function collectKatexPrintStyles(): string {
+  const chunks: string[] = [];
+  try {
+    for (const sheet of Array.from(document.styleSheets)) {
+      try {
+        const rules = sheet.cssRules;
+        for (const rule of Array.from(rules)) {
+          const text = rule.cssText;
+          if (
+            text.includes('.katex') ||
+            text.includes('@font-face') && /KaTeX/i.test(text)
+          ) {
+            chunks.push(text);
+          }
+        }
+      } catch {
+        // skip cross-origin stylesheets safely
+      }
+    }
+  } catch {
+    // ignore stylesheet inspection errors
+  }
+  return chunks.join('\n');
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 export function StudioModal({
@@ -41,19 +81,31 @@ export function StudioModal({
   annotations,
   captures,
   sessions,
+  artifacts = [],
   onClose,
   onSaveArtifact,
+  onPolishArtifact,
 }: StudioModalProps) {
   const { lang, t } = useI18n();
   const [selectedCourseId, setSelectedCourseId] = useState(activeCourseId ?? courses[0]?.id ?? '');
   const [kind, setKind] = useState<ArtifactKind>('review_guide');
   const [viewMode, setViewMode] = useState<'preview' | 'edit'>('preview');
   const [draftArtifact, setDraftArtifact] = useState<StudyArtifact | null>(null);
+  const [polishing, setPolishing] = useState(false);
+  const [polishError, setPolishError] = useState<string | null>(null);
+  const previewContainerRef = useRef<HTMLDivElement | null>(null);
 
   const selectedCourse = useMemo(
     () => courses.find((c) => c.id === selectedCourseId) ?? courses[0] ?? null,
     [courses, selectedCourseId]
   );
+
+  const courseArtifacts = useMemo(() => {
+    if (!selectedCourse) return [];
+    return artifacts
+      .filter((a) => a.courseId === selectedCourse.id && a.kind === kind)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+  }, [artifacts, selectedCourse, kind]);
 
   const generate = (course: Course | null, targetKind: ArtifactKind) => {
     if (!course) return;
@@ -71,16 +123,32 @@ export function StudioModal({
       sessions: courseSessions,
       language: lang,
     });
+    setPolishError(null);
     setDraftArtifact(built);
     void onSaveArtifact(built);
+  };
+
+  const loadOrGenerate = (course: Course | null, targetKind: ArtifactKind) => {
+    if (!course) return;
+    const existing = artifacts
+      .filter((a) => a.courseId === course.id && a.kind === targetKind)
+      .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    if (existing) {
+      setPolishError(null);
+      setDraftArtifact(existing);
+      return;
+    }
+    generate(course, targetKind);
   };
 
   useEffect(() => {
     if (!open) return;
     const targetId = activeCourseId ?? courses[0]?.id ?? '';
     setSelectedCourseId(targetId);
+    setViewMode('preview');
+    setPolishError(null);
     const course = courses.find((c) => c.id === targetId) ?? courses[0] ?? null;
-    generate(course, kind);
+    loadOrGenerate(course, kind);
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -90,6 +158,24 @@ export function StudioModal({
   }, [open]);
 
   if (!open || !selectedCourse) return null;
+
+  const handlePolish = async () => {
+    if (!draftArtifact || !onPolishArtifact || polishing) return;
+    setPolishing(true);
+    setPolishError(null);
+    try {
+      const polished = await onPolishArtifact({
+        artifact: draftArtifact,
+        courseName: selectedCourse.name,
+      });
+      setDraftArtifact(polished);
+      setViewMode('preview');
+    } catch (err) {
+      setPolishError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPolishing(false);
+    }
+  };
 
   const handleExportMd = () => {
     if (!draftArtifact) return;
@@ -106,23 +192,43 @@ export function StudioModal({
 
   const handlePrintPdf = () => {
     if (!draftArtifact) return;
-    const win = window.open('', '_blank', 'width=860,height=740');
+    const renderedHtml = previewContainerRef.current?.innerHTML ?? '';
+    const win = window.open('', '_blank', 'width=920,height=780');
     if (!win) {
       window.print();
       return;
     }
-    const escaped = draftArtifact.contentMarkdown
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
+    const katexCss = collectKatexPrintStyles();
+    const fallbackContent = renderedHtml
+      ? renderedHtml
+      : `<pre>${escapeHtml(draftArtifact.contentMarkdown)}</pre>`;
+
     win.document.write(
-      `<!doctype html><html><head><meta charset="utf-8"><title>${draftArtifact.title}</title>` +
-        `<style>body{font-family:Inter,'Microsoft YaHei',sans-serif;max-width:740px;margin:40px auto;line-height:1.75;color:#1c1917;padding:0 24px;}pre{white-space:pre-wrap;font-family:inherit;}</style>` +
-        `</head><body><pre>${escaped}</pre></body></html>`
+      `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(draftArtifact.title)}</title>` +
+        `<style>${katexCss}\n` +
+        `@page{margin:16mm 14mm;}\n` +
+        `*{box-sizing:border-box;}\n` +
+        `body{font-family:Inter,'Microsoft YaHei','PingFang SC',sans-serif;max-width:780px;margin:0 auto;padding:12px 4px;color:#1c1917;background:#fff;line-height:1.72;font-size:13.5px;}\n` +
+        `h1,h2,h3,.text-lg,.text-\\[15\\.5px\\]{color:#1c1917;page-break-after:avoid;}\n` +
+        `p{margin:0.45em 0;}\n` +
+        `ul,ol{margin:0.4em 0 0.6em;padding-left:1.4em;}\n` +
+        `li{margin:0.2em 0;}\n` +
+        `blockquote{margin:0.75em 0;padding:8px 12px;border-left:3px solid #d97706;background:#fffbeb;border-radius:0 8px 8px 0;color:#44403c;}\n` +
+        `table{width:100%;border-collapse:collapse;margin:0.8em 0;font-size:12px;page-break-inside:avoid;}\n` +
+        `th,td{border:1px solid #d6cec6;padding:6px 9px;text-align:left;vertical-align:top;}\n` +
+        `th{background:#f5f0eb;font-weight:600;}\n` +
+        `pre{background:#f7f3ee;border:1px solid #e7e0d9;border-radius:8px;padding:10px 12px;overflow-x:auto;font-family:'JetBrains Mono',Consolas,monospace;font-size:11.5px;white-space:pre-wrap;word-break:break-word;}\n` +
+        `code{font-family:'JetBrains Mono',Consolas,monospace;font-size:0.9em;}\n` +
+        `svg{max-width:100%;height:auto;}\n` +
+        `.gf-code-block button,.gf-mermaid-block button{display:none!important;}\n` +
+        `.katex-display{margin:0.65em 0;text-align:center;overflow:visible!important;}\n` +
+        `</style></head><body>${fallbackContent}</body></html>`
     );
     win.document.close();
     win.focus();
-    win.print();
+    window.setTimeout(() => {
+      win.print();
+    }, 280);
   };
 
   return (
@@ -144,7 +250,7 @@ export function StudioModal({
                 const nextId = e.target.value;
                 setSelectedCourseId(nextId);
                 const c = courses.find((x) => x.id === nextId) ?? null;
-                generate(c, kind);
+                loadOrGenerate(c, kind);
               }}
               className="rounded-lg border border-[#e7e0d9] bg-[#faf6f2] px-2.5 py-1 text-xs font-medium text-[#1c1917] focus:border-[#1c1917] focus:outline-none"
             >
@@ -180,7 +286,7 @@ export function StudioModal({
                 type="button"
                 onClick={() => {
                   setKind(opt.id);
-                  generate(selectedCourse, opt.id);
+                  loadOrGenerate(selectedCourse, opt.id);
                 }}
                 className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
                   kind === opt.id
@@ -193,7 +299,22 @@ export function StudioModal({
             ))}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onPolishArtifact && (
+              <button
+                type="button"
+                disabled={!draftArtifact || polishing}
+                onClick={() => void handlePolish()}
+                className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50/80 px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50 cursor-pointer"
+              >
+                {polishing ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3 w-3" />
+                )}
+                {polishing ? t.studioPolishing : t.studioPolish}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setViewMode((v) => (v === 'preview' ? 'edit' : 'preview'))}
@@ -204,8 +325,9 @@ export function StudioModal({
             </button>
             <button
               type="button"
+              disabled={polishing}
               onClick={() => generate(selectedCourse, kind)}
-              className="inline-flex items-center gap-1 rounded-full border border-[#e7e0d9] bg-white px-2.5 py-1 text-xs font-medium text-[#44403c] hover:border-[#1c1917] cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-full border border-[#e7e0d9] bg-white px-2.5 py-1 text-xs font-medium text-[#44403c] hover:border-[#1c1917] disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw className="h-3 w-3" />
               {t.studioRegenerate}
@@ -213,30 +335,83 @@ export function StudioModal({
           </div>
         </div>
 
+        {/* Saved artifact history strip */}
+        {courseArtifacts.length > 1 && (
+          <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[#efeae4] bg-[#f7f3ee] px-5 py-1.5">
+            <span className="shrink-0 text-[10.5px] font-medium text-[#9b938b]">
+              {t.studioHistoryLabel}:
+            </span>
+            {courseArtifacts.slice(0, 6).map((art) => {
+              const active = draftArtifact?.id === art.id;
+              const isPolished = art.id.startsWith('art_pol_');
+              const d = new Date(art.updatedAt);
+              const label = `${String(d.getMonth() + 1).padStart(2, '0')}/${String(
+                d.getDate()
+              ).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(
+                d.getMinutes()
+              ).padStart(2, '0')}`;
+              return (
+                <button
+                  key={art.id}
+                  type="button"
+                  onClick={() => {
+                    setDraftArtifact(art);
+                    setPolishError(null);
+                  }}
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] transition-colors cursor-pointer ${
+                    active
+                      ? 'border-[#1c1917] bg-[#1c1917] text-white'
+                      : 'border-[#e7e0d9] bg-white text-[#6e6760] hover:border-[#cfc6bd]'
+                  }`}
+                >
+                  <span>{label}</span>
+                  {isPolished && <span className="font-sans">· {t.studioPolishedBadge}</span>}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {polishError && (
+          <div className="shrink-0 border-b border-rose-200 bg-rose-50/70 px-5 py-2 text-xs text-rose-800">
+            {polishError}
+          </div>
+        )}
+
         {/* Body */}
         <div className="min-h-0 flex-1 overflow-y-auto p-5">
-          {draftArtifact &&
-            (viewMode === 'preview' ? (
-              <div className="rounded-2xl border border-[#e7e0d9] bg-white p-5 copilot-card-shadow">
+          {draftArtifact && (
+            <>
+              <div
+                ref={previewContainerRef}
+                className={
+                  viewMode === 'preview'
+                    ? 'rounded-2xl border border-[#e7e0d9] bg-white p-5 copilot-card-shadow'
+                    : 'hidden'
+                }
+              >
                 <RichStudyText content={draftArtifact.contentMarkdown} />
               </div>
-            ) : (
-              <textarea
-                value={draftArtifact.contentMarkdown}
-                onChange={(e) => {
-                  const updated: StudyArtifact = {
-                    ...draftArtifact,
-                    contentMarkdown: e.target.value,
-                    updatedAt: Date.now(),
-                  };
-                  setDraftArtifact(updated);
-                }}
-                onBlur={() => {
-                  if (draftArtifact) void onSaveArtifact(draftArtifact);
-                }}
-                className="h-full min-h-[380px] w-full resize-none rounded-2xl border border-[#e7e0d9] bg-white p-4 font-mono text-xs leading-relaxed text-[#1c1917] focus:border-[#1c1917] focus:outline-none"
-              />
-            ))}
+
+              {viewMode === 'edit' && (
+                <textarea
+                  value={draftArtifact.contentMarkdown}
+                  onChange={(e) => {
+                    const updated: StudyArtifact = {
+                      ...draftArtifact,
+                      contentMarkdown: e.target.value,
+                      updatedAt: Date.now(),
+                    };
+                    setDraftArtifact(updated);
+                  }}
+                  onBlur={() => {
+                    if (draftArtifact) void onSaveArtifact(draftArtifact);
+                  }}
+                  className="h-full min-h-[380px] w-full resize-none rounded-2xl border border-[#e7e0d9] bg-white p-4 font-mono text-xs leading-relaxed text-[#1c1917] focus:border-[#1c1917] focus:outline-none"
+                />
+              )}
+            </>
+          )}
         </div>
 
         {/* Footer */}

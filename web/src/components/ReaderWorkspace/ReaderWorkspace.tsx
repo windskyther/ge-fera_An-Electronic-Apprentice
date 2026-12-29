@@ -14,7 +14,9 @@ import {
   Languages,
   Lightbulb,
   Link2,
+  ListTree,
   Loader2,
+  Maximize2,
   Moon,
   PenTool,
   Plus,
@@ -271,10 +273,22 @@ export function ReaderWorkspace({
   const [linkNote, setLinkNote] = useState('');
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pdfStageRef = useRef<HTMLDivElement | null>(null);
   const [pdfPage, setPdfPage] = useState(1);
   const [pageInputDraft, setPageInputDraft] = useState('1');
   const [pdfTotalPages, setPdfTotalPages] = useState(1);
   const [pdfScale, setPdfScale] = useState(1.2);
+  const [livePinchRatio, setLivePinchRatio] = useState(1);
+  const [pdfOutline, setPdfOutline] = useState<
+    Array<{ id: string; title: string; page: number; level: number }>
+  >([]);
+  const [pdfOutlineOpen, setPdfOutlineOpen] = useState(false);
+  const pdfScaleRef = useRef(pdfScale);
+  pdfScaleRef.current = pdfScale;
+  const pdfPageRef = useRef(pdfPage);
+  pdfPageRef.current = pdfPage;
+  const pdfTotalPagesRef = useRef(pdfTotalPages);
+  pdfTotalPagesRef.current = pdfTotalPages;
   const [pdfDarkFilter, setPdfDarkFilter] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     try {
@@ -328,6 +342,8 @@ export function ReaderWorkspace({
     if (!activeDoc || activeDoc.fileType !== 'pdf') {
       pdfDocRef.current = null;
       setPdfHasBlob(false);
+      setPdfOutline([]);
+      setPdfOutlineOpen(false);
       return;
     }
 
@@ -367,6 +383,74 @@ export function ReaderWorkspace({
         setPdfHasBlob(true);
         setPdfTotalPages(doc.numPages);
         setPdfPage((prev) => Math.min(Math.max(1, prev), doc.numPages));
+        setPdfOutlineOpen(false);
+
+        // Extract native PDF Table of Contents (outline) asynchronously
+        try {
+          const rawOutline = await doc.getOutline();
+          if (!cancelled && Array.isArray(rawOutline) && rawOutline.length > 0) {
+            const flat: Array<{ id: string; title: string; page: number; level: number }> = [];
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const resolveDestPage = async (dest: any): Promise<number | null> => {
+              if (!dest) return null;
+              try {
+                const resolved = typeof dest === 'string' ? await doc.getDestination(dest) : dest;
+                if (Array.isArray(resolved) && resolved[0]) {
+                  const idx = await doc.getPageIndex(resolved[0]);
+                  return Number.isFinite(idx) ? idx + 1 : null;
+                }
+              } catch {
+                // ignore unresolvable outline destination
+              }
+              return null;
+            };
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const walk = async (items: any[], level: number) => {
+              for (const item of items) {
+                if (cancelled || flat.length >= 160) return;
+                const title = String(item?.title ?? '').trim();
+                const pageNum = await resolveDestPage(item?.dest);
+                if (title && pageNum && pageNum >= 1 && pageNum <= doc.numPages) {
+                  flat.push({
+                    id: `toc_${flat.length}_${pageNum}`,
+                    title,
+                    page: pageNum,
+                    level: Math.min(level, 3),
+                  });
+                }
+                if (Array.isArray(item?.items) && item.items.length > 0) {
+                  await walk(item.items, level + 1);
+                }
+              }
+            };
+            await walk(rawOutline, 0);
+            if (!cancelled) setPdfOutline(flat);
+          } else if (!cancelled) {
+            setPdfOutline([]);
+          }
+        } catch {
+          if (!cancelled) setPdfOutline([]);
+        }
+
+        // Auto fit-to-width once on compact mobile screens
+        if (!cancelled && typeof window !== 'undefined' && window.innerWidth < 768) {
+          window.setTimeout(() => {
+            const stage = pdfStageRef.current;
+            if (!cancelled && pdfDocRef.current && stage) {
+              void (async () => {
+                try {
+                  const firstPage = await pdfDocRef.current.getPage(1);
+                  const baseVp = firstPage.getViewport({ scale: 1 });
+                  const avail = Math.max(220, stage.clientWidth - 28);
+                  const nextScale = Math.max(0.55, Math.min(2.2, Number((avail / baseVp.width).toFixed(2))));
+                  if (!cancelled && baseVp.width > 0) setPdfScale(nextScale);
+                } catch {
+                  // ignore
+                }
+              })();
+            }
+          }, 80);
+        }
       } catch (err) {
         if (!cancelled) {
           setPdfRenderErr(err instanceof Error ? err.message : 'PDF render failed');
@@ -417,6 +501,117 @@ export function ReaderWorkspace({
       cancelled = true;
     };
   }, [pdfHasBlob, pdfPage, pdfScale]);
+
+  const fitPdfToWidth = useCallback(async () => {
+    if (!pdfDocRef.current || !pdfStageRef.current) return;
+    try {
+      const page = await pdfDocRef.current.getPage(pdfPageRef.current);
+      const baseVp = page.getViewport({ scale: 1 });
+      const avail = Math.max(220, pdfStageRef.current.clientWidth - 28);
+      if (baseVp.width > 0) {
+        setPdfScale(Math.max(0.55, Math.min(2.2, Number((avail / baseVp.width).toFixed(2)))));
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Mobile touch gestures: 2-finger pinch zoom + edge 1-finger horizontal swipe page turn
+  useEffect(() => {
+    const el = pdfStageRef.current;
+    if (!el || !pdfHasBlob) return;
+
+    let pinchStartDist: number | null = null;
+    let pinchStartScale = pdfScaleRef.current;
+    let pinchLatestRatio = 1;
+    let swipeStart: {
+      x: number;
+      y: number;
+      time: number;
+      scrollLeft: number;
+      maxScrollLeft: number;
+    } | null = null;
+
+    const getTouchDist = (t1: Touch, t2: Touch) =>
+      Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        swipeStart = null;
+        pinchStartDist = Math.max(10, getTouchDist(e.touches[0], e.touches[1]));
+        pinchStartScale = pdfScaleRef.current;
+        pinchLatestRatio = 1;
+      } else if (e.touches.length === 1 && pinchStartDist === null) {
+        const touch = e.touches[0];
+        swipeStart = {
+          x: touch.clientX,
+          y: touch.clientY,
+          time: Date.now(),
+          scrollLeft: el.scrollLeft,
+          maxScrollLeft: Math.max(0, el.scrollWidth - el.clientWidth),
+        };
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && pinchStartDist !== null) {
+        e.preventDefault();
+        const dist = getTouchDist(e.touches[0], e.touches[1]);
+        const rawRatio = dist / pinchStartDist;
+        const clampedScale = Math.max(0.55, Math.min(2.4, pinchStartScale * rawRatio));
+        pinchLatestRatio = clampedScale / pinchStartScale;
+        setLivePinchRatio(pinchLatestRatio);
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (pinchStartDist !== null && e.touches.length < 2) {
+        const committed = Math.max(
+          0.55,
+          Math.min(2.4, Number((pinchStartScale * pinchLatestRatio).toFixed(2)))
+        );
+        pinchStartDist = null;
+        pinchLatestRatio = 1;
+        setLivePinchRatio(1);
+        setPdfScale(committed);
+        return;
+      }
+
+      if (swipeStart && e.touches.length === 0 && e.changedTouches.length === 1) {
+        const touch = e.changedTouches[0];
+        const dx = touch.clientX - swipeStart.x;
+        const dy = touch.clientY - swipeStart.y;
+        const elapsed = Date.now() - swipeStart.time;
+        const hasSelection = Boolean(window.getSelection()?.toString().trim());
+        const start = swipeStart;
+        swipeStart = null;
+
+        if (
+          !hasSelection &&
+          elapsed < 480 &&
+          Math.abs(dx) >= 56 &&
+          Math.abs(dx) > Math.abs(dy) * 1.6
+        ) {
+          if (dx < 0 && start.scrollLeft >= start.maxScrollLeft - 8) {
+            setPdfPage((p) => Math.min(pdfTotalPagesRef.current, p + 1));
+          } else if (dx > 0 && start.scrollLeft <= 8) {
+            setPdfPage((p) => Math.max(1, p - 1));
+          }
+        }
+      }
+    };
+
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    return () => {
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
+    };
+  }, [pdfHasBlob]);
 
   const currentLocation = useMemo(() => {
     if (!activeDoc) return lang === 'en' ? 'Body' : '正文';
@@ -767,6 +962,31 @@ export function ReaderWorkspace({
                   </button>
                   <button
                     type="button"
+                    onClick={() => void fitPdfToWidth()}
+                    title={t.readerFitWidth}
+                    aria-label={t.readerFitWidth}
+                    className="rounded p-0.5 text-[#44403c] hover:bg-white cursor-pointer"
+                  >
+                    <Maximize2 className="h-3.5 w-3.5" />
+                  </button>
+                  {pdfOutline.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPdfOutlineOpen((v) => !v)}
+                      title={t.readerTocTitle}
+                      aria-label={t.readerTocTitle}
+                      aria-pressed={pdfOutlineOpen}
+                      className={`rounded p-0.5 transition-colors cursor-pointer ${
+                        pdfOutlineOpen
+                          ? 'bg-[#1c1917] text-white'
+                          : 'text-[#44403c] hover:bg-white'
+                      }`}
+                    >
+                      <ListTree className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
                     onClick={togglePdfDarkFilter}
                     title={t.readerPdfDarkToggle}
                     aria-pressed={pdfDarkFilter}
@@ -918,16 +1138,70 @@ export function ReaderWorkspace({
                   </div>
                 )}
                 {pdfHasBlob && !pdfLoading && (
-                  <div className="flex justify-center overflow-x-auto rounded-2xl border border-[#e7e0d9] bg-[#ebe5de] p-3 sm:p-5">
-                    <canvas
-                      ref={canvasRef}
-                      style={
-                        pdfDarkFilter
-                          ? { filter: 'invert(0.88) hue-rotate(180deg) brightness(0.95) contrast(0.92)' }
-                          : undefined
-                      }
-                      className="rounded-lg bg-white shadow-md transition-[filter] duration-200"
-                    />
+                  <div className="space-y-2.5">
+                    {pdfOutlineOpen && pdfOutline.length > 0 && (
+                      <div className="animate-ea-fade-in max-h-[280px] overflow-y-auto rounded-2xl border border-[#e7e0d9] bg-white p-2 copilot-card-shadow">
+                        <div className="mb-1 flex items-center justify-between px-2 py-1 text-[11px] font-semibold text-[#6e6760]">
+                          <span>{t.readerTocTitle}</span>
+                          <button
+                            type="button"
+                            onClick={() => setPdfOutlineOpen(false)}
+                            className="rounded p-0.5 hover:bg-[#f3eeea] hover:text-[#1c1917] cursor-pointer"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                        <div className="space-y-0.5">
+                          {pdfOutline.map((item) => {
+                            const isCurrent = item.page === pdfPage;
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => {
+                                  setPdfPage(item.page);
+                                  setPdfOutlineOpen(false);
+                                }}
+                                style={{ paddingLeft: `${10 + item.level * 14}px` }}
+                                className={`flex w-full items-center justify-between gap-2 rounded-lg pr-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                                  isCurrent
+                                    ? 'bg-[#f3eeea] font-semibold text-[#1c1917]'
+                                    : 'text-[#44403c] hover:bg-[#faf6f2] hover:text-[#1c1917]'
+                                }`}
+                              >
+                                <span className="min-w-0 flex-1 truncate">{item.title}</span>
+                                <span className="shrink-0 font-mono text-[10px] text-[#9b938b]">
+                                  p.{item.page}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                    <div
+                      ref={pdfStageRef}
+                      className="flex justify-center overflow-x-auto rounded-2xl border border-[#e7e0d9] bg-[#ebe5de] p-3 sm:p-5"
+                    >
+                      <canvas
+                        ref={canvasRef}
+                        style={{
+                          ...(pdfDarkFilter
+                            ? {
+                                filter:
+                                  'invert(0.88) hue-rotate(180deg) brightness(0.95) contrast(0.92)',
+                              }
+                            : {}),
+                          ...(livePinchRatio !== 1
+                            ? {
+                                transform: `scale(${livePinchRatio})`,
+                                transformOrigin: 'top center',
+                              }
+                            : {}),
+                        }}
+                        className="rounded-lg bg-white shadow-md transition-[filter] duration-200"
+                      />
+                    </div>
                   </div>
                 )}
 

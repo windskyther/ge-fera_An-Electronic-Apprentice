@@ -124,6 +124,7 @@ export default function App() {
     dismissedConnectionKeys,
     reviewCards,
     dismissedReviewIds,
+    artifacts,
     homeConversations,
     activeHomeConversationId,
     homeMessages,
@@ -176,6 +177,9 @@ export default function App() {
     queueSyncEnvelope,
     setSyncOfflineQueue,
     saveStudioArtifact,
+    polishStudioArtifact,
+    generateCourseExamQuestions,
+    runCourseExamQuestion,
     selectCourse,
     createCourse,
     updateCourse,
@@ -1389,7 +1393,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => void handleToggleMiniMode()}
-                title={miniMode ? t.railMiniClose : t.railMiniOpen}
+                title={`${miniMode ? t.railMiniClose : t.railMiniOpen} (Alt+Shift+G)`}
                 className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all duration-200 active:scale-95 cursor-pointer ${
                   miniMode
                     ? 'bg-[#1c1917] text-white'
@@ -1769,6 +1773,8 @@ export default function App() {
               await createFreeTalkSession({ courseId });
             }}
             onOpenNewApprenticeModal={() => setNewModalOpen(true)}
+            onGenerateCourseExam={generateCourseExamQuestions}
+            onRunCourseExamQuestion={runCourseExamQuestion}
           />
         )}
 
@@ -2789,8 +2795,10 @@ export default function App() {
         annotations={annotations}
         captures={captures}
         sessions={sessions}
+        artifacts={artifacts}
         onClose={() => setStudioModalOpen(false)}
         onSaveArtifact={saveStudioArtifact}
+        onPolishArtifact={polishStudioArtifact}
       />
 
       <QuickSearchModal

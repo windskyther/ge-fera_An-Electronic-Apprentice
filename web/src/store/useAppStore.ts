@@ -10,6 +10,7 @@ import {
   appendMessage,
   applyExtractionPatch,
   buildStudyMaterialDigest,
+  buildCourseCompositeBrain,
   computeGraphMasteryScore,
   createEmptyBrain,
   createReviewCard,
@@ -21,7 +22,9 @@ import {
   isAbortError,
   mergeWorkspaceSnapshot,
   performWebSearch,
+  polishStudioArtifactWithLLM,
   resolveCaptureConflict,
+  resolveWeakSessionsFromDiagnosis,
   retrieveRelevantExcerpts,
   scheduleNextReview,
   searchKnowledgeBase,
@@ -90,6 +93,12 @@ export interface StorageBreakdown {
     conversations: number;
     reviewCards: number;
   };
+}
+
+export interface CourseExamItemResult {
+  question: ExamQuestion & { sourceSessionId?: string; sourceSessionTitle?: string };
+  examRecord?: ExamRecord;
+  weakSessions: Array<{ sessionId: string; sessionTitle: string }>;
 }
 
 interface AppState {
@@ -194,6 +203,18 @@ interface AppState {
   queueSyncEnvelope: (envelope: SyncEnvelope) => void;
   setSyncOfflineQueue: (queue: SyncEnvelope[]) => void;
   saveStudioArtifact: (artifact: StudyArtifact) => Promise<void>;
+  polishStudioArtifact: (params: {
+    artifact: StudyArtifact;
+    courseName: string;
+  }) => Promise<StudyArtifact>;
+  generateCourseExamQuestions: (
+    courseId: string,
+    count?: number
+  ) => Promise<Array<ExamQuestion & { sourceSessionId?: string; sourceSessionTitle?: string }>>;
+  runCourseExamQuestion: (
+    courseId: string,
+    question: ExamQuestion & { sourceSessionId?: string; sourceSessionTitle?: string }
+  ) => Promise<CourseExamItemResult>;
 
   // Course & Library actions
   selectCourse: (courseId: string) => void;
@@ -1634,6 +1655,109 @@ export const useAppStore = create<AppState>((set, get) => ({
       artifacts: [artifact, ...state.artifacts.filter((a) => a.id !== artifact.id)],
     }));
     void broadcastCrossWindowSync();
+  },
+
+  polishStudioArtifact: async ({ artifact, courseName }) => {
+    const client = buildClient(get().settings);
+    const polished = await polishStudioArtifactWithLLM(client, {
+      artifact,
+      courseName,
+      language: get().settings.language,
+    });
+    await get().saveStudioArtifact(polished);
+    return polished;
+  },
+
+  generateCourseExamQuestions: async (courseId, count = 3) => {
+    const course = get().courses.find((c) => c.id === courseId);
+    if (!course) return [];
+    const courseSessions = get().sessions.filter((s) => s.courseId === courseId);
+    const composite = buildCourseCompositeBrain(course, courseSessions);
+    if (composite.includedSessions.length === 0) return [];
+
+    const courseDocs = get().documents.filter((d) => d.courseId === courseId && d.sessionId === '');
+    const engine = new ApprenticeEngine(buildClient(get().settings));
+    const results: Array<ExamQuestion & { sourceSessionId?: string; sourceSessionTitle?: string }> = [];
+
+    if (composite.includedSessions.length === 1) {
+      const only = composite.includedSessions[0];
+      const refExcerpts = retrieveRelevantExcerpts(courseDocs, composite.brain.subject, 4);
+      const generated = await engine.generateQuestionsFromBrain(
+        composite.brain,
+        count,
+        refExcerpts
+      );
+      for (const q of generated) {
+        results.push({
+          ...q,
+          id: `cex_${Date.now()}_${results.length}_${Math.random().toString(36).slice(2, 5)}`,
+          sourceSessionId: only.id,
+          sourceSessionTitle: only.title,
+        });
+      }
+      return results;
+    }
+
+    const targets = [...composite.includedSessions]
+      .sort((a, b) => b.conceptCount + b.ruleCount - (a.conceptCount + a.ruleCount))
+      .slice(0, count);
+
+    for (let i = 0; i < count; i += 1) {
+      const target = targets[i % targets.length];
+      const fullSess = courseSessions.find((s) => s.id === target.id);
+      if (!fullSess) continue;
+      const refExcerpts = retrieveRelevantExcerpts(courseDocs, fullSess.title, 3);
+      const generated = await engine.generateQuestionsFromBrain(fullSess.brain, 1, refExcerpts);
+      const first = generated[0];
+      if (!first) continue;
+      if (results.some((r) => r.prompt.trim() === first.prompt.trim())) continue;
+      results.push({
+        ...first,
+        id: `cex_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+        sourceSessionId: target.id,
+        sourceSessionTitle: target.title,
+      });
+    }
+
+    return results;
+  },
+
+  runCourseExamQuestion: async (courseId, question) => {
+    const course = get().courses.find((c) => c.id === courseId);
+    if (!course) {
+      return { question, weakSessions: [] };
+    }
+    const courseSessions = get().sessions.filter((s) => s.courseId === courseId);
+    const composite = buildCourseCompositeBrain(course, courseSessions);
+    const courseDocs = get().documents.filter((d) => d.courseId === courseId && d.sessionId === '');
+    const refExcerpts = retrieveRelevantExcerpts(courseDocs, question.prompt, 4);
+
+    const engine = new ApprenticeEngine(buildClient(get().settings));
+    const turn = await engine.takeExam(composite.brain, question, {
+      referenceExcerpts: refExcerpts,
+    });
+    const weakSessions = resolveWeakSessionsFromDiagnosis(
+      turn.diagnosis.blamedConceptIds,
+      turn.diagnosis.blamedRuleIds,
+      composite
+    );
+
+    const examRecord: ExamRecord = {
+      id: `cex_rec_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      question,
+      answer: turn.answer,
+      groundedness: turn.groundedness,
+      retriesUsed: turn.retriesUsed,
+      diagnosis: turn.diagnosis,
+      tracedOrigins: turn.tracedOrigins,
+      timestamp: Date.now(),
+    };
+
+    return {
+      question,
+      examRecord,
+      weakSessions,
+    };
   },
 
   sendHomeMessage: async (rawText, files = [], images = [], options) => {

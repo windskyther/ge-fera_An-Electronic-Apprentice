@@ -1,7 +1,7 @@
 import { strFromU8, unzipSync } from 'fflate';
 import type { ApprenticeBrain } from '../brain/schema.js';
 
-export type DocumentFileType = 'pdf' | 'docx' | 'text';
+export type DocumentFileType = 'pdf' | 'docx' | 'pptx' | 'text';
 
 export interface DocumentChunk {
   id: string;
@@ -267,6 +267,112 @@ export function parseDocxArrayBuffer(
     totalChars,
     chunks,
     sourceMarkdown,
+    createdAt: Date.now(),
+  };
+}
+
+/**
+ * Extracts text paragraphs from an Office Open XML PowerPoint slide or notes XML (`<a:p>`).
+ */
+export function extractPptxTextFromSlideXml(xml: string, options?: { skipBareNumbers?: boolean }): string {
+  const skipBareNumbers = Boolean(options?.skipBareNumbers);
+  const paragraphRegex = /<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g;
+  const lines: string[] = [];
+
+  let match: RegExpExecArray | null;
+  while ((match = paragraphRegex.exec(xml)) !== null) {
+    const pXml = match[1]
+      .replace(/<a:tab\b[^>]*\/>/g, ' ')
+      .replace(/<a:br\b[^>]*\/>/g, '\n');
+
+    const textParts: string[] = [];
+    const textRegex = /<a:t\b[^>]*>([\s\S]*?)<\/a:t>/g;
+    let tMatch: RegExpExecArray | null;
+    while ((tMatch = textRegex.exec(pXml)) !== null) {
+      textParts.push(decodeXmlEntities(tMatch[1]));
+    }
+    const line = textParts.join('').replace(/[ \t]+/g, ' ').trim();
+    if (!line) continue;
+    if (skipBareNumbers && /^\d+$/.test(line)) continue;
+    lines.push(line);
+  }
+
+  return lines.join('\n').trim();
+}
+
+/**
+ * Unzips and parses a `.pptx` presentation locally using `fflate`.
+ * Preserves slide numbering and appends speaker notes when present.
+ */
+export function parsePptxArrayBuffer(
+  input: ArrayBuffer | Uint8Array,
+  fileName: string
+): ParsedDocumentDraft {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  let entries: Record<string, Uint8Array>;
+  try {
+    entries = unzipSync(bytes);
+  } catch {
+    throw new Error(`无法解压 PPT 课件「${fileName}」，请确认文件未损坏且为标准 .pptx 格式。`);
+  }
+
+  const slideEntries = Object.keys(entries)
+    .map((key) => {
+      const m = /^ppt\/slides\/slide(\d+)\.xml$/i.exec(key);
+      return m ? { key, index: Number.parseInt(m[1], 10) } : null;
+    })
+    .filter((item): item is { key: string; index: number } => Boolean(item && Number.isFinite(item.index)))
+    .sort((a, b) => a.index - b.index);
+
+  if (slideEntries.length === 0) {
+    throw new Error(`「${fileName}」中未找到有效的幻灯片内容（ppt/slides/slide*.xml）。`);
+  }
+
+  const sections: RawDocumentSection[] = [];
+  const pageTexts: Array<{ page: number; text: string }> = [];
+  const mdParts: string[] = [];
+
+  for (const slide of slideEntries) {
+    const slideXml = strFromU8(entries[slide.key]);
+    const slideText = extractPptxTextFromSlideXml(slideXml);
+    const notesKey =
+      Object.keys(entries).find(
+        (k) => k.toLowerCase() === `ppt/notesslides/notesslide${slide.index}.xml`
+      ) ?? null;
+    const notesText = notesKey
+      ? extractPptxTextFromSlideXml(strFromU8(entries[notesKey]), { skipBareNumbers: true })
+      : '';
+
+    const combined = notesText
+      ? slideText
+        ? `${slideText}\n\n> 备注：${notesText}`
+        : `> 备注：${notesText}`
+      : slideText;
+
+    pageTexts.push({ page: slide.index, text: combined });
+    if (combined.trim()) {
+      const location = `第 ${slide.index} 页`;
+      sections.push({ location, text: combined });
+      mdParts.push(`## ${location}\n\n${combined}`);
+    }
+  }
+
+  const id = `doc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const chunks = chunkDocumentSections(id, sections);
+  if (chunks.length === 0) {
+    throw new Error(`未能从「${fileName}」中提取到可用文字内容（课件可能仅包含图片或为空）。`);
+  }
+
+  const totalChars = chunks.reduce((sum, ch) => sum + ch.text.length, 0);
+  return {
+    id,
+    fileName,
+    fileType: 'pptx',
+    pageCount: slideEntries.length,
+    totalChars,
+    chunks,
+    pageTexts,
+    sourceMarkdown: mdParts.join('\n\n---\n\n'),
     createdAt: Date.now(),
   };
 }
