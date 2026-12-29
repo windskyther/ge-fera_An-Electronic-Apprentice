@@ -311,6 +311,26 @@ export function ReaderWorkspace({
   const lastRestoredDocIdRef = useRef<string | null>(null);
 
   useEffect(() => {
+    const onBack = (e: Event) => {
+      if (sketchOpen) {
+        e.preventDefault();
+        setSketchOpen(false);
+      } else if (pdfOutlineOpen) {
+        e.preventDefault();
+        setPdfOutlineOpen(false);
+      } else if (docSearchOpen) {
+        e.preventDefault();
+        setDocSearchOpen(false);
+      } else if (isCompactLayout && mobileSheetOpen) {
+        e.preventDefault();
+        setMobileSheetOpen(false);
+      }
+    };
+    window.addEventListener('gf-android-back', onBack);
+    return () => window.removeEventListener('gf-android-back', onBack);
+  }, [sketchOpen, pdfOutlineOpen, docSearchOpen, isCompactLayout, mobileSheetOpen]);
+
+  useEffect(() => {
     setPageInputDraft(String(pdfPage));
   }, [pdfPage]);
 

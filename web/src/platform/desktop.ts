@@ -57,6 +57,15 @@ interface CapacitorBridgeGlobals {
   Capacitor?: {
     isNativePlatform?: () => boolean;
     Plugins?: {
+      App?: {
+        addListener: (
+          eventName: 'backButton',
+          cb: (data: { canGoBack?: boolean }) => void
+        ) =>
+          | Promise<{ remove: () => Promise<void> | void }>
+          | { remove: () => Promise<void> | void };
+        exitApp: () => Promise<void> | void;
+      };
       CapacitorHttp?: {
         request: (opts: {
           url: string;
@@ -75,6 +84,50 @@ export function isCapacitorNativeRuntime(): boolean {
   if (typeof window === 'undefined') return false;
   const cap = (window as unknown as CapacitorBridgeGlobals).Capacitor;
   return Boolean(cap?.isNativePlatform?.());
+}
+
+/**
+ * Intercepts the Android hardware/gesture back button via `@capacitor/app`.
+ * `onBack` returns `true` when the back action was handled in-app (closing a modal,
+ * popping a view, or double-back guard), or `false` to exit the app natively.
+ */
+export function subscribeAndroidBackButton(onBack: () => boolean): () => void {
+  if (typeof window === 'undefined' || !isCapacitorNativeRuntime()) {
+    return () => {};
+  }
+  const appPlugin = (window as unknown as CapacitorBridgeGlobals).Capacitor?.Plugins?.App;
+  if (!appPlugin?.addListener) {
+    return () => {};
+  }
+
+  let disposed = false;
+  let removeFn: (() => Promise<void> | void) | null = null;
+
+  const maybeHandle = appPlugin.addListener('backButton', () => {
+    const handled = onBack();
+    if (!handled) {
+      void appPlugin.exitApp?.();
+    }
+  });
+
+  if (maybeHandle && typeof (maybeHandle as Promise<unknown>).then === 'function') {
+    void (maybeHandle as Promise<{ remove: () => Promise<void> | void }>).then((handle) => {
+      if (disposed) {
+        void handle?.remove?.();
+      } else {
+        removeFn = handle?.remove?.bind(handle) ?? null;
+      }
+    });
+  } else if (maybeHandle && 'remove' in maybeHandle) {
+    removeFn = maybeHandle.remove.bind(maybeHandle);
+  }
+
+  return () => {
+    disposed = true;
+    if (removeFn) {
+      void removeFn();
+    }
+  };
 }
 
 /**

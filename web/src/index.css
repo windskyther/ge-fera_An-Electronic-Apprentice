@@ -423,6 +423,16 @@ html.ea-mini-window #root {
   background: #c7beb5;
 }
 
+/* Slim unobtrusive vertical scroll for desktop left rail */
+.gf-rail-scroll {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.gf-rail-scroll::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
 /* KaTeX warm paper polish & strict mobile horizontal scroll containment */
 .katex-display {
   margin: 0.25rem 0 !important;

@@ -7,6 +7,7 @@ import type {
 } from './sync.js';
 
 export const DEFAULT_SIGNALING_BROKERS = [
+  'wss://public:public@public.cloud.shiftr.io',
   'wss://broker.emqx.io:8084/mqtt',
   'wss://broker.hivemq.com:8884/mqtt',
   'wss://test.mosquitto.org:8081/mqtt',

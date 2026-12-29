@@ -198,6 +198,20 @@ export function CourseWorkspace({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [createOpen]);
 
+  useEffect(() => {
+    const onBack = (e: Event) => {
+      if (courseExamOpen) {
+        e.preventDefault();
+        setCourseExamOpen(false);
+      } else if (createOpen) {
+        e.preventDefault();
+        setCreateOpen(false);
+      }
+    };
+    window.addEventListener('gf-android-back', onBack);
+    return () => window.removeEventListener('gf-android-back', onBack);
+  }, [courseExamOpen, createOpen]);
+
   const activeCourse =
     courses.find((c) => c.id === activeCourseId) ?? courses[0] ?? null;
 

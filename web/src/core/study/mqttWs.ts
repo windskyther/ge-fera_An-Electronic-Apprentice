@@ -66,14 +66,28 @@ function concatBytes(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
-export function encodeConnectPacket(clientId: string, keepAliveSec = 30): Uint8Array {
+export function encodeConnectPacket(
+  clientId: string,
+  keepAliveSec = 30,
+  username?: string,
+  password?: string
+): Uint8Array {
   const protocolName = encodeUtf8String('MQTT');
   const protocolLevel = new Uint8Array([0x04]); // MQTT 3.1.1
-  const connectFlags = new Uint8Array([0x02]); // Clean Session = 1
+  let connectFlagsVal = 0x02; // Clean Session = 1
+  const payloadParts: Uint8Array[] = [encodeUtf8String(clientId)];
+  if (username !== undefined) {
+    connectFlagsVal |= 0x80;
+    payloadParts.push(encodeUtf8String(username));
+  }
+  if (password !== undefined) {
+    connectFlagsVal |= 0x40;
+    payloadParts.push(encodeUtf8String(password));
+  }
+  const connectFlags = new Uint8Array([connectFlagsVal]);
   const keepAlive = new Uint8Array([(keepAliveSec >> 8) & 0xff, keepAliveSec & 0xff]);
-  const clientIdBytes = encodeUtf8String(clientId);
 
-  const body = concatBytes([protocolName, protocolLevel, connectFlags, keepAlive, clientIdBytes]);
+  const body = concatBytes([protocolName, protocolLevel, connectFlags, keepAlive, ...payloadParts]);
   const remLen = encodeRemainingLength(body.length);
   return concatBytes([new Uint8Array([0x10]), remLen, body]);
 }
@@ -165,6 +179,8 @@ export function decodeMqttPackets(buffer: Uint8Array): {
 
 export interface MqttWsOptions {
   url: string;
+  username?: string;
+  password?: string;
   clientId?: string;
   connectTimeoutMs?: number;
   keepAliveSec?: number;
@@ -182,13 +198,37 @@ export class MqttWsClient {
   private closed = false;
 
   readonly url: string;
+  readonly username?: string;
+  readonly password?: string;
   private readonly clientId: string;
   private readonly connectTimeoutMs: number;
   private readonly keepAliveSec: number;
   private readonly WebSocketCtor: typeof WebSocket;
 
   constructor(options: MqttWsOptions) {
-    this.url = options.url;
+    let cleanedUrl = options.url;
+    let parsedUser = options.username;
+    let parsedPass = options.password;
+    try {
+      const u = new URL(options.url);
+      if (u.username || u.password) {
+        if (parsedUser === undefined && u.username) {
+          parsedUser = decodeURIComponent(u.username);
+        }
+        if (parsedPass === undefined && u.password) {
+          parsedPass = decodeURIComponent(u.password);
+        }
+        u.username = '';
+        u.password = '';
+        cleanedUrl = u.toString();
+      }
+    } catch {
+      // keep raw URL if not parseable
+    }
+
+    this.url = cleanedUrl;
+    this.username = parsedUser;
+    this.password = parsedPass;
     this.clientId =
       options.clientId ??
       `gf_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
@@ -247,7 +287,7 @@ export class MqttWsClient {
 
       ws.onopen = () => {
         try {
-          ws.send(encodeConnectPacket(this.clientId, this.keepAliveSec));
+          ws.send(encodeConnectPacket(this.clientId, this.keepAliveSec, this.username, this.password));
         } catch (err) {
           finish(err instanceof Error ? err : new Error(String(err)));
         }

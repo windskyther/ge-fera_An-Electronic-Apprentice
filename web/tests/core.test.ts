@@ -8,6 +8,7 @@ import {
   CaptureEngine,
   DemoSimulatorClient,
   FrameReassembler,
+  MqttWsClient,
   OpenAICompatibleClient,
   P2PCodeSyncClient,
   StudyAssistEngine,
@@ -2179,5 +2180,21 @@ describe('ge-fēra cross-course knowledge search, SM-2 review, and reader assist
     expect(polished.contentMarkdown).toContain('核心速览');
     expect(polished.contentMarkdown).toContain('`[1]`');
     expect(polished.contentMarkdown).toContain('死锁四个必要条件');
+  });
+
+  it('encodes MQTT 3.1.1 username/password flags and strips credentials from WebSocket URL', () => {
+    const pkt = encodeConnectPacket('gf_test', 30, 'public', 'secret');
+    // Fixed header: 0x10, remaining length, then "MQTT"(6), level(1), flags(1)
+    expect(pkt[0]).toBe(0x10);
+    expect(pkt[9]).toBe(0xc2); // Clean Session (0x02) | Username (0x80) | Password (0x40)
+    const decoded = new TextDecoder().decode(pkt);
+    expect(decoded).toContain('gf_test');
+    expect(decoded).toContain('public');
+    expect(decoded).toContain('secret');
+
+    const client = new MqttWsClient({ url: 'wss://public:public@public.cloud.shiftr.io' });
+    expect(client.url).toBe('wss://public.cloud.shiftr.io/');
+    expect(client.username).toBe('public');
+    expect(client.password).toBe('public');
   });
 });

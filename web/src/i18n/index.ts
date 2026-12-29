@@ -500,6 +500,7 @@ export interface Translations {
   mermaidShowSource: string;
   mermaidDownloadSvg: string;
   mermaidRenderFallback: string;
+  androidBackExitHint: string;
 }
 
 const zh: Translations = {
@@ -1002,6 +1003,7 @@ const zh: Translations = {
   mermaidShowSource: '源码',
   mermaidDownloadSvg: '下载 SVG',
   mermaidRenderFallback: '图表语法解析失败，已显示源码',
+  androidBackExitHint: '再按一次返回退出',
 };
 
 const en: Translations = {
@@ -1504,6 +1506,7 @@ const en: Translations = {
   mermaidShowSource: 'Source',
   mermaidDownloadSvg: 'Download SVG',
   mermaidRenderFallback: 'Diagram syntax incomplete — showing source',
+  androidBackExitHint: 'Press back again to exit',
 };
 
 const DICTIONARIES: Record<AppLanguage, Translations> = { zh, en };

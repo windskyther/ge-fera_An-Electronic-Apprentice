@@ -66,6 +66,7 @@ import { SyncRelayModal } from './components/Sync/SyncRelayModal.js';
 import {
   isTauriRuntime,
   setDesktopAlwaysOnTop,
+  subscribeAndroidBackButton,
   subscribeCrossWindowSync,
   subscribeMiniWindowClosed,
   toggleDesktopMiniWindow,
@@ -293,7 +294,14 @@ export default function App() {
   const sessionActionMenuRef = useRef<HTMLDivElement | null>(null);
   const cancelSessionRenameRef = useRef(false);
   const [sessionCourseMenuOpen, setSessionCourseMenuOpen] = useState(false);
+  const [sessionCourseMenuAlign, setSessionCourseMenuAlign] = useState<'left' | 'right'>('left');
   const sessionCourseMenuRef = useRef<HTMLDivElement | null>(null);
+  const viewHistoryRef = useRef<AppView[]>([]);
+  const prevActiveViewRef = useRef<AppView>(activeView);
+  const poppingHistoryRef = useRef(false);
+  const lastBackPressAtRef = useRef(0);
+  const backExitToastTimerRef = useRef<number | null>(null);
+  const androidBackHandlerRef = useRef<() => boolean>(() => false);
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const syncClientRef = useRef<P2PCodeSyncClient | null>(null);
   if (!syncClientRef.current) {
@@ -436,6 +444,19 @@ export default function App() {
   }, [sessionActionMenu]);
 
   useEffect(() => {
+    const prev = prevActiveViewRef.current;
+    if (prev !== activeView) {
+      if (poppingHistoryRef.current) {
+        poppingHistoryRef.current = false;
+      } else {
+        const stack = viewHistoryRef.current;
+        if (stack[stack.length - 1] !== prev) {
+          stack.push(prev);
+          if (stack.length > 20) stack.shift();
+        }
+      }
+      prevActiveViewRef.current = activeView;
+    }
     if (activeView !== 'today') {
       closeChatHistoryNow();
       setMobileDrawerOpen(false);
@@ -448,6 +469,118 @@ export default function App() {
       document.activeElement.blur();
     }
   }, [activeView, isMobileViewport]);
+
+  androidBackHandlerRef.current = () => {
+    const backEvent = new CustomEvent('gf-android-back', { cancelable: true });
+    if (!window.dispatchEvent(backEvent)) {
+      return true;
+    }
+    if (quickSearchOpen) {
+      setQuickSearchOpen(false);
+      return true;
+    }
+    if (settingsOpen) {
+      setSettingsOpen(false);
+      return true;
+    }
+    if (newModalOpen) {
+      setNewModalOpen(false);
+      return true;
+    }
+    if (resetModalOpen) {
+      setResetModalOpen(false);
+      return true;
+    }
+    if (syncModalOpen) {
+      setSyncModalOpen(false);
+      return true;
+    }
+    if (studioModalOpen) {
+      setStudioModalOpen(false);
+      return true;
+    }
+    if (reviewCenterOpen) {
+      setReviewCenterOpen(false);
+      return true;
+    }
+    if (activeCaptureId) {
+      openCaptureInspector(null);
+      return true;
+    }
+    if (mobileDrawerOpen) {
+      setMobileDrawerOpen(false);
+      return true;
+    }
+    if (sessionActionMenu) {
+      setSessionActionMenu(null);
+      return true;
+    }
+    if (chatActionMenu) {
+      setChatActionMenu(null);
+      return true;
+    }
+    if (sessionCourseMenuOpen) {
+      setSessionCourseMenuOpen(false);
+      return true;
+    }
+    if (activeView === 'apprentice' && sidebarOpen) {
+      setSidebarOpen(false);
+      return true;
+    }
+    if (activeView === 'apprentice' && isMobileViewport && brainPanelOpen) {
+      setUserToggledBrain(true);
+      setBrainPanelOpen(false);
+      return true;
+    }
+    if (activeView === 'apprentice' && activeTab === 'exam') {
+      setActiveTab('chat');
+      return true;
+    }
+    while (viewHistoryRef.current.length > 0) {
+      const prev = viewHistoryRef.current.pop()!;
+      if (prev !== activeView) {
+        poppingHistoryRef.current = true;
+        setActiveView(prev);
+        return true;
+      }
+    }
+    if (activeView !== 'today') {
+      poppingHistoryRef.current = true;
+      if (activeView === 'reader') {
+        setActiveView('courses');
+      } else if (activeView === 'courses') {
+        setActiveView(isMobileViewport ? 'hub' : 'today');
+      } else {
+        setActiveView('today');
+      }
+      return true;
+    }
+    const now = Date.now();
+    if (now - lastBackPressAtRef.current < 2000) {
+      return false;
+    }
+    lastBackPressAtRef.current = now;
+    setImportStatus(t.androidBackExitHint);
+    if (backExitToastTimerRef.current !== null) {
+      window.clearTimeout(backExitToastTimerRef.current);
+    }
+    backExitToastTimerRef.current = window.setTimeout(() => {
+      backExitToastTimerRef.current = null;
+      setImportStatus((curr) => (curr === t.androidBackExitHint ? null : curr));
+    }, 2000);
+    return true;
+  };
+
+  useEffect(() => {
+    const unsub = subscribeAndroidBackButton(() => androidBackHandlerRef.current());
+    return () => {
+      unsub();
+      if (backExitToastTimerRef.current !== null) {
+        window.clearTimeout(backExitToastTimerRef.current);
+        backExitToastTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
@@ -1152,8 +1285,9 @@ export default function App() {
       </header>
 
       {/* Desktop / Tablet Slim Left Navigation Rail (>= md) */}
-      <aside className="z-40 hidden w-[62px] shrink-0 flex-col items-center justify-between border-r border-[#e7e0d9] bg-[#f3eeea] py-3 md:flex">
-        <div className="flex w-full flex-col items-center gap-1.5">
+      <aside className="gf-rail-scroll z-40 hidden h-full w-[62px] shrink-0 flex-col overflow-y-auto overflow-x-hidden border-r border-[#e7e0d9] bg-[#f3eeea] py-3 md:flex">
+        <div className="flex min-h-full w-full flex-col items-center justify-between gap-2">
+        <div className="flex w-full shrink-0 flex-col items-center gap-1.5">
           {/* ge-fēra Monogram Brand Seal */}
           <button
             type="button"
@@ -1323,7 +1457,7 @@ export default function App() {
         </div>
 
         {/* Bottom desktop controls + Search + Studio + Sync + settings */}
-        <div className="flex flex-col items-center gap-1.5">
+        <div className="flex shrink-0 flex-col items-center gap-1.5">
           <button
             type="button"
             onClick={() => setQuickSearchOpen(true)}
@@ -1428,6 +1562,7 @@ export default function App() {
               }`}
             />
           </button>
+        </div>
         </div>
       </aside>
 
@@ -2088,7 +2223,15 @@ export default function App() {
                         <div ref={sessionCourseMenuRef} className="relative">
                           <button
                             type="button"
-                            onClick={() => setSessionCourseMenuOpen((v) => !v)}
+                            onClick={(e) => {
+                              if (!sessionCourseMenuOpen) {
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                const alignRight =
+                                  rect.right >= 220 && window.innerWidth - rect.left < 220;
+                                setSessionCourseMenuAlign(alignRight ? 'right' : 'left');
+                              }
+                              setSessionCourseMenuOpen((v) => !v);
+                            }}
                             title={t.sessionCourseLinkTitle}
                             className="inline-flex items-center gap-1.5 rounded-full border border-[#e7e0d9] bg-white px-2.5 py-1 text-[11px] font-medium text-[#57534e] copilot-card-shadow transition-colors hover:border-[#1c1917] hover:text-[#1c1917] cursor-pointer"
                           >
@@ -2109,7 +2252,11 @@ export default function App() {
                           </button>
 
                           {sessionCourseMenuOpen && (
-                            <div className="animate-ea-fade-up absolute right-0 top-full z-30 mt-1.5 min-w-[180px] overflow-hidden rounded-xl border border-[#e7e0d9] bg-white py-1 shadow-lg">
+                            <div
+                              className={`animate-ea-fade-up absolute ${
+                                sessionCourseMenuAlign === 'right' ? 'right-0' : 'left-0'
+                              } top-full z-30 mt-1.5 min-w-[180px] max-w-[min(260px,calc(100vw-2rem))] max-h-[55vh] overflow-y-auto overflow-x-hidden rounded-xl border border-[#e7e0d9] bg-white py-1 shadow-lg`}
+                            >
                               {courses.map((course) => {
                                 const selected = activeSession.courseId === course.id;
                                 return (
