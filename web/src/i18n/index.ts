@@ -13,6 +13,7 @@ export interface Translations {
   railReset: string;
   railExport: string;
   railImport: string;
+  railArchiveMenu: string;
   railPin: string;
   railUnpin: string;
   railMiniOpen: string;
@@ -513,6 +514,7 @@ const zh: Translations = {
   railReset: '清空学生大脑',
   railExport: '导出学生档案 (.json)',
   railImport: '导入学生档案 (.json)',
+  railArchiveMenu: '学生档案与大脑管理',
   railPin: '窗口置顶',
   railUnpin: '取消置顶',
   railMiniOpen: '打开半透明伴学小窗',
@@ -1016,6 +1018,7 @@ const en: Translations = {
   railReset: 'Reset Student Brain',
   railExport: 'Export Archive (.json)',
   railImport: 'Import Archive (.json)',
+  railArchiveMenu: 'Student Archive & Brain',
   railPin: 'Always on Top',
   railUnpin: 'Unpin Window',
   railMiniOpen: 'Open Translucent Mini Window',

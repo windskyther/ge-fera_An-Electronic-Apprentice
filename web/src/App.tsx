@@ -292,6 +292,11 @@ export default function App() {
     left: number;
   } | null>(null);
   const sessionActionMenuRef = useRef<HTMLDivElement | null>(null);
+  const [railArchiveMenu, setRailArchiveMenu] = useState<{
+    top: number;
+    left: number;
+  } | null>(null);
+  const railArchiveMenuRef = useRef<HTMLDivElement | null>(null);
   const cancelSessionRenameRef = useRef(false);
   const [sessionCourseMenuOpen, setSessionCourseMenuOpen] = useState(false);
   const [sessionCourseMenuAlign, setSessionCourseMenuAlign] = useState<'left' | 'right'>('left');
@@ -444,6 +449,34 @@ export default function App() {
   }, [sessionActionMenu]);
 
   useEffect(() => {
+    if (activeView !== 'apprentice') {
+      setRailArchiveMenu(null);
+    }
+  }, [activeView]);
+
+  useEffect(() => {
+    if (!railArchiveMenu) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-rail-archive-trigger]')) return;
+      if (railArchiveMenuRef.current?.contains(target)) return;
+      setRailArchiveMenu(null);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setRailArchiveMenu(null);
+    };
+    const handleScroll = () => setRailArchiveMenu(null);
+    document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('scroll', handleScroll, true);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('scroll', handleScroll, true);
+    };
+  }, [railArchiveMenu]);
+
+  useEffect(() => {
     const prev = prevActiveViewRef.current;
     if (prev !== activeView) {
       if (poppingHistoryRef.current) {
@@ -517,6 +550,10 @@ export default function App() {
     }
     if (chatActionMenu) {
       setChatActionMenu(null);
+      return true;
+    }
+    if (railArchiveMenu) {
+      setRailArchiveMenu(null);
       return true;
     }
     if (sessionCourseMenuOpen) {
@@ -1426,31 +1463,31 @@ export default function App() {
 
               <button
                 type="button"
-                disabled={sessions.length === 0}
-                onClick={() => setResetModalOpen(true)}
-                title={t.railReset}
-                className="flex h-8 w-8 items-center justify-center rounded-xl text-[#6e6760] hover:bg-[#e8e1da] hover:text-[#1c1917] disabled:opacity-35 cursor-pointer"
+                data-rail-archive-trigger="true"
+                onClick={(e) => {
+                  if (railArchiveMenu) {
+                    setRailArchiveMenu(null);
+                    return;
+                  }
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const menuHeight = 136;
+                  const top = Math.max(
+                    12,
+                    Math.min(rect.top, window.innerHeight - menuHeight - 12)
+                  );
+                  const left = rect.right + 8;
+                  setRailArchiveMenu({ top, left });
+                }}
+                title={t.railArchiveMenu}
+                aria-label={t.railArchiveMenu}
+                aria-expanded={Boolean(railArchiveMenu)}
+                className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all duration-200 active:scale-95 cursor-pointer ${
+                  railArchiveMenu
+                    ? 'bg-white text-[#1c1917] copilot-card-shadow'
+                    : 'text-[#6e6760] hover:bg-[#e8e1da] hover:text-[#1c1917]'
+                }`}
               >
-                <RotateCcw className="h-[16px] w-[16px]" strokeWidth={1.75} />
-              </button>
-
-              <button
-                type="button"
-                disabled={!activeSession}
-                onClick={handleExport}
-                title={t.railExport}
-                className="flex h-8 w-8 items-center justify-center rounded-xl text-[#6e6760] hover:bg-[#e8e1da] hover:text-[#1c1917] disabled:opacity-35 cursor-pointer"
-              >
-                <Download className="h-[16px] w-[16px]" strokeWidth={1.75} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                title={t.railImport}
-                className="flex h-8 w-8 items-center justify-center rounded-xl text-[#6e6760] hover:bg-[#e8e1da] hover:text-[#1c1917] cursor-pointer"
-              >
-                <Upload className="h-[16px] w-[16px]" strokeWidth={1.75} />
+                <MoreHorizontal className="h-[17px] w-[17px]" strokeWidth={1.75} />
               </button>
             </>
           )}
@@ -1565,6 +1602,52 @@ export default function App() {
         </div>
         </div>
       </aside>
+
+      {/* XiaoWu Rail Archive & Brain Menu (outside overflow-clipped aside) */}
+      {railArchiveMenu && activeView === 'apprentice' && (
+        <div
+          ref={railArchiveMenuRef}
+          style={{ top: railArchiveMenu.top, left: railArchiveMenu.left }}
+          className="animate-ea-fade-in fixed z-[50] hidden min-w-[184px] overflow-hidden rounded-xl border border-[#e7e0d9] bg-white py-1 shadow-xl md:block"
+        >
+          <button
+            type="button"
+            disabled={!activeSession}
+            onClick={() => {
+              setRailArchiveMenu(null);
+              handleExport();
+            }}
+            className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-[#1c1917] transition-colors hover:bg-[#f5f0eb] disabled:opacity-40 cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5 text-[#57534e]" />
+            <span>{t.railExport}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setRailArchiveMenu(null);
+              fileInputRef.current?.click();
+            }}
+            className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-[#1c1917] transition-colors hover:bg-[#f5f0eb] cursor-pointer"
+          >
+            <Upload className="h-3.5 w-3.5 text-[#57534e]" />
+            <span>{t.railImport}</span>
+          </button>
+          <div className="my-1 h-px bg-[#efeae4]" />
+          <button
+            type="button"
+            disabled={sessions.length === 0}
+            onClick={() => {
+              setRailArchiveMenu(null);
+              setResetModalOpen(true);
+            }}
+            className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-rose-600 transition-colors hover:bg-rose-50 disabled:opacity-40 cursor-pointer"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>{t.railReset}</span>
+          </button>
+        </div>
+      )}
 
       {/* Desktop Hover-Expandable Chat History Drawer (Only active in Chat view >= md) */}
       <aside
