@@ -14,6 +14,46 @@ export interface Translations {
   railExport: string;
   railImport: string;
   railArchiveMenu: string;
+  // Review Center Edit / Add / Anki / Shortcuts
+  reviewAddCard: string;
+  reviewEditCard: string;
+  reviewFrontPlaceholder: string;
+  reviewBackPlaceholder: string;
+  reviewExportAnki: string;
+  reviewKeyboardHint: string;
+  // HomeChat Export / Archive / Search
+  homeExportMd: string;
+  homeArchiveCourse: string;
+  homeArchivedToast: (courseName: string) => string;
+  homeSearchInChat: string;
+  homeSearchPlaceholder: string;
+  // PDF Region Crop OCR
+  readerCropRegionTitle: string;
+  readerCropHint: string;
+  readerCropOcrBtn: string;
+  readerCropQuizBtn: string;
+  // HomeChat @ Context & Answer Styles
+  homeMentionTitle: string;
+  homeMentionCourses: string;
+  homeMentionDocs: string;
+  homeMentionEmpty: string;
+  homeStyleDefault: string;
+  homeStyleRigorous: string;
+  homeStyleFeynman: string;
+  homeStyleExamPrep: string;
+  homeStyleTitle: string;
+  // Study Analytics & Heatmap
+  analyticsTitle: string;
+  analyticsStreak: (days: number) => string;
+  analyticsStreakLabel: string;
+  analyticsKnowledgeLabel: string;
+  analyticsFixedLabel: string;
+  analyticsCardsLabel: string;
+  analyticsHeatmapTitle: string;
+  analyticsHeatmapTooltip: (date: string, count: number) => string;
+  analyticsCourseProgress: string;
+  analyticsBreakthroughs: string;
+  analyticsNoBreakthroughs: string;
   railPin: string;
   railUnpin: string;
   railMiniOpen: string;
@@ -142,6 +182,11 @@ export interface Translations {
   teachKeyPointPrefix: (title: string) => string;
   // SettingsModal
   settingsTitle: string;
+  settingsTabGeneral: string;
+  settingsTabModels: string;
+  settingsTabData: string;
+  settingsGroupPrefs: string;
+  settingsGroupTools: string;
   settingsLanguageLabel: string;
   settingsModeLive: string;
   settingsModeDemo: string;
@@ -194,6 +239,7 @@ export interface Translations {
   homePlaceholder: string;
   homeDropOverlay: string;
   homeAttachTitle: string;
+  homePlusTitle: string;
   homeWebSearchLabel: string;
   homeWebSearchTitle: string;
   homeNewChat: string;
@@ -362,6 +408,7 @@ export interface Translations {
   syncUseRemote: string;
   syncMergeBoth: string;
   studioTitle: string;
+  studioNoCourses: string;
   studioGuide: string;
   studioMistakes: string;
   studioLab: string;
@@ -661,6 +708,11 @@ const zh: Translations = {
   coverageFixAction: '去纠偏 →',
   teachKeyPointPrefix: (title) => `我来给你讲讲「${title}」：`,
   settingsTitle: '设置',
+  settingsTabGeneral: '通用与外观',
+  settingsTabModels: '模型与 API',
+  settingsTabData: '存储与备份',
+  settingsGroupPrefs: '偏好设置',
+  settingsGroupTools: '学习工具',
   settingsLanguageLabel: '界面语言 / Language',
   settingsModeLive: '真实大模型模式',
   settingsModeDemo: '免 Key 演示模式',
@@ -709,6 +761,7 @@ const zh: Translations = {
   homePlaceholder: '提问、记笔记，或拖入资料…',
   homeDropOverlay: '松开添加资料',
   homeAttachTitle: '上传资料',
+  homePlusTitle: '更多功能',
   homeWebSearchLabel: '联网',
   homeWebSearchTitle: '联网搜索',
   homeNewChat: '新对话',
@@ -878,6 +931,7 @@ const zh: Translations = {
   syncUseRemote: '采用远端',
   syncMergeBoth: '合并两者',
   studioTitle: '成果导出',
+  studioNoCourses: '还没有课程，先新建一门课程后再导出成果',
   studioGuide: '复习讲义',
   studioMistakes: '错题避坑本',
   studioLab: '实验报告',
@@ -1006,6 +1060,41 @@ const zh: Translations = {
   mermaidDownloadSvg: '下载 SVG',
   mermaidRenderFallback: '图表语法解析失败，已显示源码',
   androidBackExitHint: '再按一次返回退出',
+  reviewAddCard: '新建卡片',
+  reviewEditCard: '编辑卡片',
+  reviewFrontPlaceholder: '输入正面问题或概念…',
+  reviewBackPlaceholder: '输入背面解析或参考答案…',
+  reviewExportAnki: '导出 Anki (.csv)',
+  reviewKeyboardHint: '空格翻面 · 1 重来 · 2 记得 · 3 牢记',
+  homeExportMd: '导出 Markdown',
+  homeArchiveCourse: '归档至课程',
+  homeArchivedToast: (courseName) => `已归档至「${courseName}」`,
+  homeSearchInChat: '搜索当前对话',
+  homeSearchPlaceholder: '搜索本对话关键词…',
+  readerCropRegionTitle: '框选识图 / 截公式',
+  readerCropHint: '在 PDF 上拖动框选公式或图表区域',
+  readerCropOcrBtn: '识图转公式',
+  readerCropQuizBtn: '截此图考小悟',
+  homeMentionTitle: '引用课程或资料 (@)',
+  homeMentionCourses: '课程',
+  homeMentionDocs: '资料',
+  homeMentionEmpty: '无匹配课程或资料',
+  homeStyleDefault: '默认',
+  homeStyleRigorous: '严格推导',
+  homeStyleFeynman: '费曼通俗',
+  homeStyleExamPrep: '考前速记',
+  homeStyleTitle: '回答风格',
+  analyticsTitle: '学习复盘',
+  analyticsStreak: (days) => `连续 ${days} 天`,
+  analyticsStreakLabel: '连续学习',
+  analyticsKnowledgeLabel: '大脑知识',
+  analyticsFixedLabel: '已修漏洞',
+  analyticsCardsLabel: '已掌握卡',
+  analyticsHeatmapTitle: '近 12 周学习热力图',
+  analyticsHeatmapTooltip: (date, count) => `${date}：${count} 次学习活动`,
+  analyticsCourseProgress: '课程掌握度',
+  analyticsBreakthroughs: '近期攻克的认知盲区',
+  analyticsNoBreakthroughs: '完成小悟闭卷纠偏提分后会记录在这里',
 };
 
 const en: Translations = {
@@ -1165,6 +1254,11 @@ const en: Translations = {
   coverageFixAction: 'Fix →',
   teachKeyPointPrefix: (title) => `Let me explain "${title}": `,
   settingsTitle: 'Settings',
+  settingsTabGeneral: 'General',
+  settingsTabModels: 'Models & API',
+  settingsTabData: 'Storage & Backup',
+  settingsGroupPrefs: 'Preferences',
+  settingsGroupTools: 'Workspace',
   settingsLanguageLabel: '界面语言 / Language',
   settingsModeLive: 'Live LLM API',
   settingsModeDemo: 'Zero-Key Demo',
@@ -1213,6 +1307,7 @@ const en: Translations = {
   homePlaceholder: 'Ask, jot a note, or drop files…',
   homeDropOverlay: 'Drop files to attach',
   homeAttachTitle: 'Attach files',
+  homePlusTitle: 'More options',
   homeWebSearchLabel: 'Web',
   homeWebSearchTitle: 'Web search',
   homeNewChat: 'New Chat',
@@ -1382,6 +1477,7 @@ const en: Translations = {
   syncUseRemote: 'Use Remote',
   syncMergeBoth: 'Merge Both',
   studioTitle: 'Study Studio',
+  studioNoCourses: 'Create a course first to export study artifacts.',
   studioGuide: 'Review Guide',
   studioMistakes: 'Mistake Log',
   studioLab: 'Lab Outline',
@@ -1510,6 +1606,41 @@ const en: Translations = {
   mermaidDownloadSvg: 'Download SVG',
   mermaidRenderFallback: 'Diagram syntax incomplete — showing source',
   androidBackExitHint: 'Press back again to exit',
+  reviewAddCard: 'New Card',
+  reviewEditCard: 'Edit Card',
+  reviewFrontPlaceholder: 'Front question or concept…',
+  reviewBackPlaceholder: 'Back answer or explanation…',
+  reviewExportAnki: 'Export Anki (.csv)',
+  reviewKeyboardHint: 'Space flip · 1 Again · 2 Good · 3 Easy',
+  homeExportMd: 'Export Markdown',
+  homeArchiveCourse: 'Archive to Course',
+  homeArchivedToast: (courseName) => `Archived to ${courseName}`,
+  homeSearchInChat: 'Search in chat',
+  homeSearchPlaceholder: 'Search messages…',
+  readerCropRegionTitle: 'Crop formula / region',
+  readerCropHint: 'Drag on PDF to crop a formula or figure',
+  readerCropOcrBtn: 'OCR & Verify',
+  readerCropQuizBtn: 'Quiz Student',
+  homeMentionTitle: 'Reference course or file (@)',
+  homeMentionCourses: 'Courses',
+  homeMentionDocs: 'Files',
+  homeMentionEmpty: 'No matching courses or files',
+  homeStyleDefault: 'Default',
+  homeStyleRigorous: 'Rigorous',
+  homeStyleFeynman: 'Feynman',
+  homeStyleExamPrep: 'Exam Prep',
+  homeStyleTitle: 'Answer style',
+  analyticsTitle: 'Study Insights',
+  analyticsStreak: (days) => `${days}d streak`,
+  analyticsStreakLabel: 'Streak',
+  analyticsKnowledgeLabel: 'Brain Graph',
+  analyticsFixedLabel: 'Flaws Fixed',
+  analyticsCardsLabel: 'Mastered Cards',
+  analyticsHeatmapTitle: '12-Week Activity',
+  analyticsHeatmapTooltip: (date, count) => `${date}: ${count} activities`,
+  analyticsCourseProgress: 'Course Mastery',
+  analyticsBreakthroughs: 'Recent Breakthroughs',
+  analyticsNoBreakthroughs: 'Exam breakthroughs will appear here after fixing flaws',
 };
 
 const DICTIONARIES: Record<AppLanguage, Translations> = { zh, en };

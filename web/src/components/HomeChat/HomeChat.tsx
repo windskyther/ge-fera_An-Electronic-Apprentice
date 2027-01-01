@@ -2,13 +2,17 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
   ArrowUpRight,
+  AtSign,
   BookmarkPlus,
   BookOpen,
   Brain,
   CalendarPlus,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Copy,
+  Download,
   Eye,
   FileText,
   FolderKanban,
@@ -17,17 +21,24 @@ import {
   Mic,
   Paperclip,
   Pencil,
+  Plus,
   RotateCcw,
   ScanText,
+  Search,
+  Sparkles,
   Square,
   SquarePen,
   X,
 } from 'lucide-react';
 import {
+  exportConversationToMarkdown,
   isCardDue,
   type Course,
+  type HomeAnswerStyle,
   type HomeChatMessage,
+  type HomeExplicitContextRef,
   type HomeRouteActionBadge,
+  type ReferenceDocument,
   type ReviewCard,
   type ReviewQuality,
 } from '@core/index.js';
@@ -60,6 +71,8 @@ export interface StagedHomeImage {
 interface HomeChatProps {
   messages: HomeChatMessage[];
   courses: Course[];
+  documents?: ReferenceDocument[];
+  activeConversationTitle?: string;
   reviewCards: ReviewCard[];
   dismissedReviewIds: string[];
   isRouting: boolean;
@@ -73,14 +86,26 @@ interface HomeChatProps {
     text: string,
     files: ParsedDocumentWithBinary[],
     images: Array<{ fileName: string; dataUrl: string }>,
-    options?: { webSearch?: boolean }
+    options?: {
+      webSearch?: boolean;
+      contextRefs?: HomeExplicitContextRef[];
+      answerStyle?: HomeAnswerStyle;
+    }
   ) => Promise<void>;
   onStop: () => void;
-  onRegenerate: (options?: { webSearch?: boolean }) => Promise<void>;
+  onRegenerate: (options?: {
+    webSearch?: boolean;
+    contextRefs?: HomeExplicitContextRef[];
+    answerStyle?: HomeAnswerStyle;
+  }) => Promise<void>;
   onEditResend: (
     messageId: string,
     newContent: string,
-    options?: { webSearch?: boolean }
+    options?: {
+      webSearch?: boolean;
+      contextRefs?: HomeExplicitContextRef[];
+      answerStyle?: HomeAnswerStyle;
+    }
   ) => Promise<void>;
   onSaveMessageAsNote: (params: {
     courseId: string;
@@ -121,6 +146,8 @@ function stripMathMarkers(raw: string): string {
 export function HomeChat({
   messages,
   courses,
+  documents = [],
+  activeConversationTitle,
   reviewCards,
   dismissedReviewIds,
   isRouting,
@@ -165,6 +192,16 @@ export function HomeChat({
   const [answerRevealed, setAnswerRevealed] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [contextRefs, setContextRefs] = useState<HomeExplicitContextRef[]>([]);
+  const [answerStyle, setAnswerStyle] = useState<HomeAnswerStyle>('default');
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState('');
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [styleSubmenuOpen, setStyleSubmenuOpen] = useState(false);
+  const [chatSearchOpen, setChatSearchOpen] = useState(false);
+  const [chatSearchQuery, setChatSearchQuery] = useState('');
+  const [chatSearchIndex, setChatSearchIndex] = useState(0);
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState('');
   const [saveMenu, setSaveMenu] = useState<{ msgId: string; kind: 'note' | 'review' } | null>(null);
@@ -176,6 +213,9 @@ export function HomeChat({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const msgNodeRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const mentionMenuRef = useRef<HTMLDivElement | null>(null);
+  const plusMenuRef = useRef<HTMLDivElement | null>(null);
   const closeDrawerTimerRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const saveFeedbackTimerRef = useRef<number | null>(null);
@@ -503,14 +543,26 @@ export function HomeChat({
   };
 
   useEffect(() => {
-    if (!profileMenuOpen) return;
+    if (!profileMenuOpen && !plusMenuOpen && !mentionOpen) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+      if (profileMenuOpen && profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
         setProfileMenuOpen(false);
+      }
+      if (plusMenuOpen && plusMenuRef.current && !plusMenuRef.current.contains(e.target as Node)) {
+        setPlusMenuOpen(false);
+        setStyleSubmenuOpen(false);
+      }
+      if (mentionOpen && mentionMenuRef.current && !mentionMenuRef.current.contains(e.target as Node)) {
+        setMentionOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setProfileMenuOpen(false);
+      if (e.key === 'Escape') {
+        setProfileMenuOpen(false);
+        setPlusMenuOpen(false);
+        setStyleSubmenuOpen(false);
+        setMentionOpen(false);
+      }
     };
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
@@ -518,7 +570,108 @@ export function HomeChat({
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [profileMenuOpen]);
+  }, [profileMenuOpen, plusMenuOpen, mentionOpen]);
+
+  const mentionCandidates = useMemo<HomeExplicitContextRef[]>(() => {
+    const q = mentionQuery.trim().toLowerCase();
+    const courseRefs: HomeExplicitContextRef[] = courses
+      .filter((c) => !q || c.name.toLowerCase().includes(q))
+      .slice(0, 6)
+      .map((c) => ({ kind: 'course', id: c.id, label: c.name }));
+    const docRefs: HomeExplicitContextRef[] = documents
+      .filter((d) => d.sessionId === '' && (!q || d.fileName.toLowerCase().includes(q)))
+      .slice(0, 8)
+      .map((d) => ({ kind: 'document', id: d.id, label: d.fileName, courseId: d.courseId }));
+    return [...courseRefs, ...docRefs];
+  }, [courses, documents, mentionQuery]);
+
+  const selectMentionCandidate = (item: HomeExplicitContextRef) => {
+    setContextRefs((prev) =>
+      prev.some((r) => r.kind === item.kind && r.id === item.id) ? prev : [...prev, item]
+    );
+    setDraft((prev) => prev.replace(/(^|\s)@([^\s@]*)$/, '$1'));
+    setMentionOpen(false);
+    setPlusMenuOpen(false);
+    setStyleSubmenuOpen(false);
+    setMentionQuery('');
+    setMentionIndex(0);
+  };
+
+  const chatSearchMatches = useMemo(() => {
+    const q = chatSearchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return messages
+      .filter((m) => m.content.toLowerCase().includes(q))
+      .map((m) => m.id);
+  }, [messages, chatSearchQuery]);
+
+  useEffect(() => {
+    setChatSearchIndex(0);
+  }, [chatSearchQuery]);
+
+  const jumpToChatMatch = (nextIdx: number) => {
+    if (chatSearchMatches.length === 0) return;
+    const wrapped = (nextIdx + chatSearchMatches.length) % chatSearchMatches.length;
+    setChatSearchIndex(wrapped);
+    const msgId = chatSearchMatches[wrapped];
+    msgNodeRefs.current[msgId]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
+  const handleExportCurrentChatMd = () => {
+    if (messages.length === 0) return;
+    const title = activeConversationTitle || messages[0]?.content.slice(0, 24) || 'ge-fera-chat';
+    const md = exportConversationToMarkdown(
+      {
+        title,
+        messages,
+        createdAt: messages[0]?.timestamp ?? Date.now(),
+        updatedAt: messages[messages.length - 1]?.timestamp ?? Date.now(),
+      },
+      lang
+    );
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 48)}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  useEffect(() => {
+    if (messages.length === 0) {
+      setChatSearchOpen(false);
+      setChatSearchQuery('');
+    }
+  }, [messages.length]);
+
+  useEffect(() => {
+    const onBack = (e: Event) => {
+      if (chatSearchOpen) {
+        e.preventDefault();
+        setChatSearchOpen(false);
+        setChatSearchQuery('');
+      } else if (mentionOpen) {
+        e.preventDefault();
+        setMentionOpen(false);
+      } else if (plusMenuOpen) {
+        e.preventDefault();
+        setPlusMenuOpen(false);
+        setStyleSubmenuOpen(false);
+      }
+    };
+    window.addEventListener('gf-android-back', onBack);
+    return () => window.removeEventListener('gf-android-back', onBack);
+  }, [chatSearchOpen, mentionOpen, plusMenuOpen]);
+
+  const styleLabels: Record<HomeAnswerStyle, string> = {
+    default: t.homeStyleDefault,
+    rigorous: t.homeStyleRigorous,
+    feynman: t.homeStyleFeynman,
+    exam_prep: t.homeStyleExamPrep,
+  };
 
   const handleCopyMessage = async (msgId: string, content: string) => {
     try {
@@ -643,8 +796,16 @@ export function HomeChat({
     setDraft('');
     setStagedFiles([]);
     setStagedImages([]);
+    setMentionOpen(false);
+    setPlusMenuOpen(false);
+    setStyleSubmenuOpen(false);
+    setMentionQuery('');
     setFileErr(null);
-    await onSend(text, filesToSend, imagesToSend, { webSearch: webSearchEnabled });
+    await onSend(text, filesToSend, imagesToSend, {
+      webSearch: webSearchEnabled,
+      contextRefs: contextRefs.length > 0 ? contextRefs : undefined,
+      answerStyle: answerStyle !== 'default' ? answerStyle : undefined,
+    });
   };
 
   const toggleWebSearch = () => {
@@ -879,8 +1040,41 @@ export function HomeChat({
         </div>
       )}
 
-      {(stagedFiles.length > 0 || stagedImages.length > 0) && (
+      {(stagedFiles.length > 0 || stagedImages.length > 0 || contextRefs.length > 0 || answerStyle !== 'default') && (
         <div className="mb-2 flex flex-wrap gap-1.5">
+          {answerStyle !== 'default' && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#1c1917] px-2.5 py-0.5 text-[11px] font-medium text-white">
+              <Sparkles className="h-3 w-3 shrink-0 text-amber-300" />
+              <span>{styleLabels[answerStyle]}</span>
+              <button
+                type="button"
+                onClick={() => setAnswerStyle('default')}
+                className="rounded-full p-0.5 opacity-75 hover:opacity-100 cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          )}
+          {contextRefs.map((ref) => (
+            <span
+              key={`${ref.kind}_${ref.id}`}
+              className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50/80 px-2.5 py-0.5 text-[11px] font-medium text-amber-900"
+            >
+              <AtSign className="h-3 w-3 shrink-0 text-amber-700" />
+              <span className="max-w-[160px] truncate">{ref.label}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  setContextRefs((prev) =>
+                    prev.filter((r) => !(r.kind === ref.kind && r.id === ref.id))
+                  )
+                }
+                className="rounded-full p-0.5 text-amber-700/70 hover:bg-amber-100 hover:text-amber-900 cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
           {stagedImages.map((img) => (
             <span
               key={img.id}
@@ -926,36 +1120,101 @@ export function HomeChat({
         <div className="mb-1 px-1 text-xs italic text-[#9b938b]">{interimVoice}</div>
       )}
 
-      <textarea
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.shiftKey) {
-            e.preventDefault();
-            void handleSubmit();
-          }
-        }}
-        placeholder={t.homePlaceholder}
-        rows={centered ? 2 : 1}
-        disabled={isRouting}
-        className="w-full max-h-[44px] resize-none bg-transparent px-1 text-[14.5px] leading-[1.35] text-[#1c1917] placeholder:text-[#9b938b] focus:outline-none disabled:opacity-60"
-      />
+      <div className="relative">
+        {mentionOpen && (
+          <div
+            ref={mentionMenuRef}
+            className="animate-ea-fade-up absolute bottom-full left-0 z-40 mb-2 max-h-[240px] w-[260px] max-w-[85vw] overflow-y-auto rounded-2xl border border-[#e7e0d9] bg-white py-1.5 shadow-xl"
+          >
+            {mentionCandidates.length === 0 ? (
+              <div className="px-3 py-3 text-center text-xs text-[#9b938b]">
+                {t.homeMentionEmpty}
+              </div>
+            ) : (
+              mentionCandidates.map((cand, idx) => {
+                const active = idx === mentionIndex;
+                return (
+                  <button
+                    key={`${cand.kind}_${cand.id}`}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      selectMentionCandidate(cand);
+                    }}
+                    className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#f5f0eb] text-[#1c1917] font-medium'
+                        : 'text-[#44403c] hover:bg-[#faf6f2]'
+                    }`}
+                  >
+                    {cand.kind === 'course' ? (
+                      <FolderKanban className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                    ) : (
+                      <FileText className="h-3.5 w-3.5 shrink-0 text-[#78716c]" />
+                    )}
+                    <span className="min-w-0 flex-1 truncate">{cand.label}</span>
+                    <span className="shrink-0 text-[10px] text-[#9b938b]">
+                      {cand.kind === 'course' ? t.homeMentionCourses : t.homeMentionDocs}
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
+        <textarea
+          value={draft}
+          onChange={(e) => {
+            const val = e.target.value;
+            setDraft(val);
+            const m = /(?:^|\s)@([^\s@]*)$/.exec(val);
+            if (m) {
+              setMentionQuery(m[1]);
+              setMentionIndex(0);
+              setMentionOpen(true);
+            } else if (mentionOpen) {
+              setMentionOpen(false);
+            }
+          }}
+          onKeyDown={(e) => {
+            if (mentionOpen) {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setMentionOpen(false);
+                return;
+              }
+              if (e.key === 'ArrowDown' && mentionCandidates.length > 0) {
+                e.preventDefault();
+                setMentionIndex((i) => (i + 1) % mentionCandidates.length);
+                return;
+              }
+              if (e.key === 'ArrowUp' && mentionCandidates.length > 0) {
+                e.preventDefault();
+                setMentionIndex(
+                  (i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length
+                );
+                return;
+              }
+              if ((e.key === 'Enter' || e.key === 'Tab') && mentionCandidates[mentionIndex]) {
+                e.preventDefault();
+                selectMentionCandidate(mentionCandidates[mentionIndex]);
+                return;
+              }
+            }
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              void handleSubmit();
+            }
+          }}
+          placeholder={t.homePlaceholder}
+          rows={centered ? 2 : 1}
+          disabled={isRouting}
+          className="w-full max-h-[44px] resize-none bg-transparent px-1 text-[14.5px] leading-[1.35] text-[#1c1917] placeholder:text-[#9b938b] focus:outline-none disabled:opacity-60"
+        />
+      </div>
 
       <div className="mt-1.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            disabled={isParsing || isRouting}
-            onClick={() => fileInputRef.current?.click()}
-            title={t.homeAttachTitle}
-            className="flex h-7 w-7 items-center justify-center rounded-full border border-[#e7e0d9] bg-white text-[#44403c] transition-all hover:bg-[#f5f0eb] hover:text-[#1c1917] active:scale-95 disabled:opacity-50 cursor-pointer"
-          >
-            {isParsing ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Paperclip className="h-3.5 w-3.5" />
-            )}
-          </button>
           <input
             ref={fileInputRef}
             type="file"
@@ -968,34 +1227,150 @@ export function HomeChat({
             className="hidden"
           />
 
-          <button
-            type="button"
-            disabled={isRouting}
-            onClick={toggleVoice}
-            title={isListening ? t.voiceStopTitle : t.voiceStartTitle}
-            className={`flex h-7 w-7 items-center justify-center rounded-full border transition-all active:scale-95 disabled:opacity-50 cursor-pointer ${
-              isListening
-                ? 'border-rose-500 bg-rose-50 text-rose-600 animate-pulse'
-                : 'border-[#e7e0d9] bg-white text-[#44403c] hover:bg-[#f5f0eb] hover:text-[#1c1917]'
-            }`}
-          >
-            {isListening ? <Square className="h-3 w-3 fill-current" /> : <Mic className="h-3.5 w-3.5" />}
-          </button>
+          <div ref={plusMenuRef} className="relative">
+            <button
+              type="button"
+              disabled={isParsing || isRouting}
+              onClick={() => {
+                setMentionOpen(false);
+                setStyleSubmenuOpen(false);
+                setPlusMenuOpen((v) => !v);
+              }}
+              title={t.homePlusTitle}
+              aria-label={t.homePlusTitle}
+              aria-expanded={plusMenuOpen}
+              className={`flex h-7 w-7 items-center justify-center rounded-full border transition-all active:scale-95 disabled:opacity-50 cursor-pointer ${
+                plusMenuOpen
+                  ? 'border-[#1c1917] bg-[#1c1917] text-white'
+                  : 'border-[#e7e0d9] bg-white text-[#44403c] hover:bg-[#f5f0eb] hover:text-[#1c1917]'
+              }`}
+            >
+              {isParsing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Plus
+                  className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                    plusMenuOpen ? 'rotate-45' : ''
+                  }`}
+                />
+              )}
+            </button>
+
+            {plusMenuOpen && (
+              <div className="animate-ea-fade-up absolute bottom-full left-0 z-40 mb-2 w-[216px] max-w-[85vw] rounded-2xl border border-[#e7e0d9] bg-white py-1.5 shadow-xl">
+                <div
+                  className="relative"
+                  onMouseEnter={(e) => {
+                    if (e.currentTarget.ownerDocument.defaultView?.matchMedia('(hover: hover) and (pointer: fine)').matches) {
+                      setStyleSubmenuOpen(true);
+                    }
+                  }}
+                  onMouseLeave={(e) => {
+                    if (e.currentTarget.ownerDocument.defaultView?.matchMedia('(hover: hover) and (pointer: fine)').matches) {
+                      setStyleSubmenuOpen(false);
+                    }
+                  }}
+                >
+                  <button
+                    type="button"
+                    aria-expanded={styleSubmenuOpen}
+                    onClick={() => setStyleSubmenuOpen((v) => !v)}
+                    className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-[#1c1917] transition-colors hover:bg-[#f5f0eb] cursor-pointer"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#57534e]" />
+                    <span className="min-w-0 flex-1 truncate">{t.homeStyleTitle}</span>
+                    {answerStyle !== 'default' && (
+                      <span className="shrink-0 text-[11px] font-normal text-[#78716c]">
+                        {styleLabels[answerStyle]}
+                      </span>
+                    )}
+                    <ChevronRight
+                      className={`h-3.5 w-3.5 shrink-0 text-[#9b938b] transition-transform duration-150 ${
+                        styleSubmenuOpen ? 'rotate-90 sm:rotate-0' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {styleSubmenuOpen && (
+                    <div className="sm:absolute sm:-top-1.5 sm:left-full sm:z-50">
+                      <div className="mx-1.5 mt-0.5 mb-1 overflow-hidden rounded-xl border border-[#efeae4] bg-[#fcfaf7] py-1 sm:m-0 sm:w-[152px] sm:border-[#e7e0d9] sm:bg-white sm:shadow-xl">
+                        {(['default', 'rigorous', 'feynman', 'exam_prep'] as const).map((st) => {
+                          const selected = answerStyle === st;
+                          return (
+                            <button
+                              key={st}
+                              type="button"
+                              onClick={() => {
+                                setAnswerStyle(st);
+                                setStyleSubmenuOpen(false);
+                                setPlusMenuOpen(false);
+                              }}
+                              className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                                selected
+                                  ? 'bg-[#f5f0eb] font-medium text-[#1c1917]'
+                                  : 'text-[#57534e] hover:bg-[#f5f0eb] hover:text-[#1c1917]'
+                              }`}
+                            >
+                              <span>{styleLabels[st]}</span>
+                              {selected && <Check className="h-3.5 w-3.5 shrink-0 text-[#1c1917]" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="my-1.5 h-px bg-[#efeae4]" />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPlusMenuOpen(false);
+                    setStyleSubmenuOpen(false);
+                    fileInputRef.current?.click();
+                  }}
+                  className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-[#1c1917] transition-colors hover:bg-[#f5f0eb] cursor-pointer"
+                >
+                  <Paperclip className="h-3.5 w-3.5 shrink-0 text-[#57534e]" />
+                  <span>{t.homeAttachTitle}</span>
+                </button>
+
+                {(courses.length > 0 || documents.some((d) => d.sessionId === '')) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlusMenuOpen(false);
+                      setStyleSubmenuOpen(false);
+                      setMentionQuery('');
+                      setMentionIndex(0);
+                      setMentionOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-[#1c1917] transition-colors hover:bg-[#f5f0eb] cursor-pointer"
+                  >
+                    <AtSign className="h-3.5 w-3.5 shrink-0 text-[#57534e]" />
+                    <span className="min-w-0 flex-1 truncate">{t.homeMentionTitle}</span>
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#9b938b]" />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
 
           <button
             type="button"
             disabled={isRouting}
             onClick={toggleWebSearch}
             title={t.homeWebSearchTitle}
+            aria-label={t.homeWebSearchTitle}
             aria-pressed={webSearchEnabled}
-            className={`flex h-7 items-center justify-center gap-1 rounded-full border transition-all active:scale-95 disabled:opacity-50 cursor-pointer ${
+            className={`flex h-7 w-7 items-center justify-center rounded-full border transition-all active:scale-95 disabled:opacity-50 cursor-pointer ${
               webSearchEnabled
-                ? 'border-teal-600/35 bg-teal-50 px-2.5 text-[11.5px] font-medium text-teal-800'
-                : 'w-7 border-[#e7e0d9] bg-white text-[#44403c] hover:bg-[#f5f0eb] hover:text-[#1c1917]'
+                ? 'border-teal-600/35 bg-teal-50 text-teal-800'
+                : 'border-[#e7e0d9] bg-white text-[#44403c] hover:bg-[#f5f0eb] hover:text-[#1c1917]'
             }`}
           >
             <Globe className="h-3.5 w-3.5 shrink-0" />
-            {webSearchEnabled && <span>{t.homeWebSearchLabel}</span>}
           </button>
 
           {isLiveMode && apiProfiles && apiProfiles.length > 1 && onSwitchApiProfile && (() => {
@@ -1043,28 +1418,44 @@ export function HomeChat({
           })()}
         </div>
 
-        {isRouting ? (
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={onStop}
-            title={t.chatStop}
-            aria-label={t.chatStop}
-            className="flex h-7 w-7 items-center justify-center rounded-full bg-[#1c1917] text-white transition-all hover:bg-[#332e2b] active:scale-90 cursor-pointer"
+            disabled={isRouting}
+            onClick={toggleVoice}
+            title={isListening ? t.voiceStopTitle : t.voiceStartTitle}
+            className={`flex h-7 w-7 items-center justify-center rounded-full border transition-all active:scale-95 disabled:opacity-50 cursor-pointer ${
+              isListening
+                ? 'border-rose-500 bg-rose-50 text-rose-600 animate-pulse'
+                : 'border-[#e7e0d9] bg-white text-[#44403c] hover:bg-[#f5f0eb] hover:text-[#1c1917]'
+            }`}
           >
-            <Square className="h-2.5 w-2.5 fill-current" />
+            {isListening ? <Square className="h-3 w-3 fill-current" /> : <Mic className="h-3.5 w-3.5" />}
           </button>
-        ) : (
-          <button
-            type="submit"
-            disabled={
-              (!draft.trim() && stagedFiles.length === 0 && stagedImages.length === 0) ||
-              isParsing
-            }
-            className="flex h-7 w-7 items-center justify-center rounded-full bg-[#1c1917] text-white transition-all hover:bg-[#332e2b] active:scale-90 disabled:cursor-not-allowed disabled:bg-[#e7e0d9] disabled:text-[#a8a29e] cursor-pointer"
-          >
-            <ArrowUp className="h-3.5 w-3.5" />
-          </button>
-        )}
+
+          {isRouting ? (
+            <button
+              type="button"
+              onClick={onStop}
+              title={t.chatStop}
+              aria-label={t.chatStop}
+              className="flex h-7 w-7 items-center justify-center rounded-full bg-[#1c1917] text-white transition-all hover:bg-[#332e2b] active:scale-90 cursor-pointer"
+            >
+              <Square className="h-2.5 w-2.5 fill-current" />
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={
+                (!draft.trim() && stagedFiles.length === 0 && stagedImages.length === 0) ||
+                isParsing
+              }
+              className="flex h-7 w-7 items-center justify-center rounded-full bg-[#1c1917] text-white transition-all hover:bg-[#332e2b] active:scale-90 disabled:cursor-not-allowed disabled:bg-[#e7e0d9] disabled:text-[#a8a29e] cursor-pointer"
+            >
+              <ArrowUp className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
       </div>
     </form>
   );
@@ -1142,26 +1533,116 @@ export function HomeChat({
         >
           <GeFeraWordmark size="sm" />
         </button>
-        <button
-          type="button"
-          onClick={() => void onClearMessages()}
-          title={t.homeNewChat}
-          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs text-[#78716c] transition-colors hover:bg-[#efeae4] hover:text-[#1c1917] cursor-pointer"
-        >
-          <SquarePen className="h-3 w-3" />
-          {t.homeNewChat}
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setChatSearchOpen((v) => !v)}
+            title={t.homeSearchInChat}
+            aria-label={t.homeSearchInChat}
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-full transition-colors cursor-pointer ${
+              chatSearchOpen
+                ? 'bg-[#1c1917] text-white'
+                : 'text-[#78716c] hover:bg-[#efeae4] hover:text-[#1c1917]'
+            }`}
+          >
+            <Search className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCurrentChatMd}
+            title={t.homeExportMd}
+            aria-label={t.homeExportMd}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[#78716c] transition-colors hover:bg-[#efeae4] hover:text-[#1c1917] cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => void onClearMessages()}
+            title={t.homeNewChat}
+            className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs text-[#78716c] transition-colors hover:bg-[#efeae4] hover:text-[#1c1917] cursor-pointer"
+          >
+            <SquarePen className="h-3 w-3" />
+            {t.homeNewChat}
+          </button>
+        </div>
       </div>
+
+      {chatSearchOpen && (
+        <div className="animate-ea-fade-in flex shrink-0 items-center justify-between gap-2 border-b border-[#e7e0d9] bg-[#fcfaf7] px-4 py-1.5 sm:px-5">
+          <div className="mx-auto flex w-full max-w-[720px] items-center gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2 rounded-full border border-[#e7e0d9] bg-white px-3 py-1">
+              <Search className="h-3.5 w-3.5 shrink-0 text-[#9b938b]" />
+              <input
+                type="text"
+                autoFocus
+                value={chatSearchQuery}
+                onChange={(e) => setChatSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setChatSearchOpen(false);
+                    setChatSearchQuery('');
+                  } else if (e.key === 'Enter') {
+                    e.preventDefault();
+                    jumpToChatMatch(chatSearchIndex + (e.shiftKey ? -1 : 1));
+                  }
+                }}
+                placeholder={t.homeSearchPlaceholder}
+                className="min-w-0 flex-1 bg-transparent text-xs text-[#1c1917] placeholder:text-[#9b938b] focus:outline-none"
+              />
+              {chatSearchQuery.trim() && (
+                <span className="shrink-0 font-mono text-[10.5px] text-[#78716c]">
+                  {chatSearchMatches.length > 0
+                    ? `${chatSearchIndex + 1}/${chatSearchMatches.length}`
+                    : t.readerSearchNoMatch}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={chatSearchMatches.length === 0}
+              onClick={() => jumpToChatMatch(chatSearchIndex - 1)}
+              className="rounded-full border border-[#e7e0d9] bg-white p-1 text-[#44403c] disabled:opacity-35 cursor-pointer"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={chatSearchMatches.length === 0}
+              onClick={() => jumpToChatMatch(chatSearchIndex + 1)}
+              className="rounded-full border border-[#e7e0d9] bg-white p-1 text-[#44403c] disabled:opacity-35 cursor-pointer"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setChatSearchOpen(false);
+                setChatSearchQuery('');
+              }}
+              className="rounded-full p-1 text-[#78716c] hover:bg-[#efeae4] cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="min-h-0 min-w-0 w-full flex-1 overflow-x-hidden overflow-y-auto px-4 py-5 sm:px-5">
         <div className="mx-auto w-full min-w-0 max-w-[720px] space-y-6">
           {messages.map((msg, msgIdx) => {
+            const isSearchHit = chatSearchMatches[chatSearchIndex] === msg.id;
             if (msg.role === 'user') {
               const isEditing = editingMsgId === msg.id;
               return (
                 <div
                   key={msg.id}
-                  className="group animate-ea-fade-up flex min-w-0 flex-col items-end gap-1.5"
+                  ref={(el) => {
+                    msgNodeRefs.current[msg.id] = el;
+                  }}
+                  className={`group animate-ea-fade-up flex min-w-0 flex-col items-end gap-1.5 ${
+                    isSearchHit ? 'rounded-2xl ring-2 ring-amber-400/70 p-1' : ''
+                  }`}
                 >
                   {msg.attachments && msg.attachments.length > 0 && (
                     <div className="flex flex-wrap justify-end gap-1.5">
@@ -1199,6 +1680,8 @@ export function HomeChat({
                               setEditingDraft('');
                               void onEditResend(msg.id, trimmed, {
                                 webSearch: webSearchEnabled,
+                                contextRefs: contextRefs.length > 0 ? contextRefs : undefined,
+                                answerStyle: answerStyle !== 'default' ? answerStyle : undefined,
                               });
                             }
                           }
@@ -1226,6 +1709,8 @@ export function HomeChat({
                             setEditingDraft('');
                             void onEditResend(msg.id, trimmed, {
                               webSearch: webSearchEnabled,
+                              contextRefs: contextRefs.length > 0 ? contextRefs : undefined,
+                              answerStyle: answerStyle !== 'default' ? answerStyle : undefined,
                             });
                           }}
                           className="rounded-full bg-[#1c1917] px-3.5 py-1 text-xs font-medium text-white transition-colors hover:bg-[#332e2b] disabled:opacity-45 cursor-pointer"
@@ -1276,7 +1761,15 @@ export function HomeChat({
               saveMenu?.msgId === msg.id ? saveMenu.kind : null;
 
             return (
-              <div key={msg.id} className="animate-ea-fade-up min-w-0 w-full space-y-2.5">
+              <div
+                key={msg.id}
+                ref={(el) => {
+                  msgNodeRefs.current[msg.id] = el;
+                }}
+                className={`animate-ea-fade-up min-w-0 w-full space-y-2.5 ${
+                  isSearchHit ? 'rounded-2xl ring-2 ring-amber-400/70 p-2' : ''
+                }`}
+              >
                 <div className="min-w-0 w-full text-[15px] leading-[1.75] text-[#292524]">
                   <RichStudyText content={msg.content} compact />
                 </div>
@@ -1348,7 +1841,13 @@ export function HomeChat({
                   {isLatestAssistant && !isRouting && (
                     <button
                       type="button"
-                      onClick={() => void onRegenerate({ webSearch: webSearchEnabled })}
+                      onClick={() =>
+                        void onRegenerate({
+                          webSearch: webSearchEnabled,
+                          contextRefs: contextRefs.length > 0 ? contextRefs : undefined,
+                          answerStyle: answerStyle !== 'default' ? answerStyle : undefined,
+                        })
+                      }
                       title={t.chatRegenerate}
                       aria-label={t.chatRegenerate}
                       className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors hover:bg-[#efeae4] hover:text-[#1c1917] cursor-pointer"

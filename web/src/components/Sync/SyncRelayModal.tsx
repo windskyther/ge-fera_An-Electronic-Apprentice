@@ -31,8 +31,8 @@ import { useI18n } from '../../i18n/index.js';
 import { isTauriRuntime } from '../../platform/desktop.js';
 import type { StudySession } from '../../store/db.js';
 
-interface SyncRelayModalProps {
-  open: boolean;
+export interface SyncRelayPanelProps {
+  active: boolean;
   syncClient: P2PCodeSyncClient;
   syncState: P2PSyncSnapshot;
   currentHandoff: HandoffStatePayload;
@@ -44,14 +44,18 @@ interface SyncRelayModalProps {
     requestReply?: boolean;
     includeLargeMedia?: boolean;
   }) => WorkspaceSyncPayload;
-  onClose: () => void;
   onQueueEnvelope: (envelope: SyncEnvelope) => void;
   onSetOfflineQueue: (queue: SyncEnvelope[]) => void;
   onResolveConflict: (conflictId: string, strategy: ConflictResolutionStrategy) => Promise<void>;
 }
 
-export function SyncRelayModal({
-  open,
+interface SyncRelayModalProps extends Omit<SyncRelayPanelProps, 'active'> {
+  open: boolean;
+  onClose: () => void;
+}
+
+export function SyncRelayPanel({
+  active,
   syncClient,
   syncState,
   currentHandoff,
@@ -60,11 +64,10 @@ export function SyncRelayModal({
   offlineQueue,
   conflicts,
   buildWorkspaceSnapshot,
-  onClose,
   onQueueEnvelope,
   onSetOfflineQueue,
   onResolveConflict,
-}: SyncRelayModalProps) {
+}: SyncRelayPanelProps) {
   const { lang, t } = useI18n();
   const [tab, setTab] = useState<'host' | 'join'>('host');
   const [joinCode, setJoinCode] = useState('');
@@ -72,11 +75,7 @@ export function SyncRelayModal({
   const [busyAction, setBusyAction] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
-
-  const [rendered, setRendered] = useState(open);
-  const [isClosing, setIsClosing] = useState(false);
-  const prevOpenRef = useRef(false);
-  const closeTimerRef = useRef<number | null>(null);
+  const prevActiveRef = useRef(false);
   const statusTimerRef = useRef<number | null>(null);
 
   const isConnected = syncState.status === 'connected';
@@ -92,54 +91,28 @@ export function SyncRelayModal({
   };
 
   useEffect(() => {
-    const wasOpen = prevOpenRef.current;
-    prevOpenRef.current = open;
-    if (open && !wasOpen) {
-      if (closeTimerRef.current !== null) {
-        window.clearTimeout(closeTimerRef.current);
-        closeTimerRef.current = null;
-      }
-      setIsClosing(false);
-      setRendered(true);
+    const wasActive = prevActiveRef.current;
+    prevActiveRef.current = active;
+    if (active && !wasActive) {
       setErrMsg(null);
       setStatusMsg(null);
-      // Automatically prepare a fresh 6-digit code when opening on Create Code tab while idle
       if (tab === 'host' && syncClient.getSnapshot().status === 'idle') {
         void syncClient.startHosting().catch(() => {});
       }
-    } else if (!open && wasOpen) {
-      setIsClosing(true);
+    } else if (!active && wasActive) {
       // Free signaling socket if closed before any peer connected; keep live connections alive!
       const st = syncClient.getSnapshot().status;
       if (st === 'waiting' || st === 'signaling' || st === 'error') {
         void syncClient.disconnect();
       }
-      if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = window.setTimeout(() => {
-        closeTimerRef.current = null;
-        setRendered(false);
-        setIsClosing(false);
-      }, 210);
     }
-  }, [open, tab, syncClient]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [active, tab, syncClient]);
 
   useEffect(() => {
     return () => {
-      if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
       if (statusTimerRef.current !== null) window.clearTimeout(statusTimerRef.current);
     };
   }, []);
-
-  if (!rendered) return null;
 
   const handleSwitchTab = (next: 'host' | 'join') => {
     if (next === tab) return;
@@ -295,34 +268,8 @@ export function SyncRelayModal({
   const joinDigitsValid = normalizePairingCode(joinCode) !== null;
 
   return (
-    <div
-      onClick={onClose}
-      className={`${isClosing ? 'animate-ea-fade-out' : 'animate-ea-fade-in'} fixed inset-0 z-50 flex items-center justify-center bg-[#1c1917]/35 p-4 backdrop-blur-xs`}
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className={`${isClosing ? 'animate-ea-modal-out' : 'animate-ea-modal'} flex max-h-[86vh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-[#e7e0d9] bg-[#faf6f2] shadow-2xl`}
-      >
-        {/* Minimal Header */}
-        <div className="flex shrink-0 items-center justify-between border-b border-[#e7e0d9] bg-white px-5 py-3.5">
-          <div className="flex items-center gap-2">
-            <Wifi
-              className={`h-4 w-4 ${isConnected ? 'text-emerald-600' : 'text-teal-700'}`}
-              strokeWidth={2}
-            />
-            <h3 className="text-sm font-semibold text-[#1c1917]">{t.syncTitle}</h3>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-full p-1.5 text-[#78716c] hover:bg-[#f3eeea] hover:text-[#1c1917] cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="min-h-0 flex-1 overflow-y-auto p-5 space-y-4">
-          {statusMsg && (
+    <div className="space-y-4">
+      {statusMsg && (
             <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-900">
               <Check className="h-3.5 w-3.5 shrink-0" />
               <span>{statusMsg}</span>
@@ -432,7 +379,7 @@ export function SyncRelayModal({
                     onClick={() => void handleCopyCode()}
                     className="group flex items-center gap-2 rounded-2xl px-4 py-2 transition-colors hover:bg-[#faf6f2] cursor-pointer disabled:cursor-default"
                   >
-                    <span className="font-mono text-4xl font-bold tracking-[0.18em] text-[#1c1917]">
+                    <span className="font-mono text-2xl sm:text-4xl font-bold tracking-[0.16em] sm:tracking-[0.18em] text-[#1c1917]">
                       {syncState.code ? formatPairingCode(syncState.code) : '--- ---'}
                     </span>
                   </button>
@@ -597,6 +544,89 @@ export function SyncRelayModal({
               </button>
             </div>
           )}
+    </div>
+  );
+}
+
+export function SyncRelayModal({
+  open,
+  onClose,
+  ...panelProps
+}: SyncRelayModalProps) {
+  const { t } = useI18n();
+  const [rendered, setRendered] = useState(open);
+  const [isClosing, setIsClosing] = useState(false);
+  const prevOpenRef = useRef(false);
+  const closeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (open && !wasOpen) {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      setIsClosing(false);
+      setRendered(true);
+    } else if (!open && wasOpen) {
+      setIsClosing(true);
+      if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = window.setTimeout(() => {
+        closeTimerRef.current = null;
+        setRendered(false);
+        setIsClosing(false);
+      }, 210);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+    };
+  }, []);
+
+  if (!rendered) return null;
+
+  const isConnected = panelProps.syncState.status === 'connected';
+
+  return (
+    <div
+      onClick={onClose}
+      className={`${isClosing ? 'animate-ea-fade-out' : 'animate-ea-fade-in'} fixed inset-0 z-50 flex items-center justify-center bg-[#1c1917]/35 p-4 backdrop-blur-xs`}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={`${isClosing ? 'animate-ea-modal-out' : 'animate-ea-modal'} flex max-h-[86vh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-[#e7e0d9] bg-[#faf6f2] shadow-2xl`}
+      >
+        <div className="flex shrink-0 items-center justify-between border-b border-[#e7e0d9] bg-white px-5 py-3.5">
+          <div className="flex items-center gap-2">
+            <Wifi
+              className={`h-4 w-4 ${isConnected ? 'text-emerald-600' : 'text-teal-700'}`}
+              strokeWidth={2}
+            />
+            <h3 className="text-sm font-semibold text-[#1c1917]">{t.syncTitle}</h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-full p-1.5 text-[#78716c] hover:bg-[#f3eeea] hover:text-[#1c1917] cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto p-5">
+          <SyncRelayPanel active={open} {...panelProps} />
         </div>
       </div>
     </div>

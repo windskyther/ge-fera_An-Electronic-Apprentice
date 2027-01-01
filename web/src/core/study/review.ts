@@ -1,4 +1,4 @@
-import type { ReviewCard, ReviewSourceType } from './types.js';
+import type { Course, ReviewCard, ReviewSourceType } from './types.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -76,4 +76,37 @@ export function scheduleNextReview(
 
 export function isCardDue(card: ReviewCard, now = Date.now()): boolean {
   return card.nextReviewAt <= now;
+}
+
+function escapeCsvCell(value: string): string {
+  const normalized = value.replace(/\r\n?/g, '\n').replace(/\n/g, '<br>');
+  if (/[",\n]/.test(normalized)) {
+    return `"${normalized.replace(/"/g, '""')}"`;
+  }
+  return normalized;
+}
+
+/**
+ * Exports review cards into a UTF-8 BOM RFC-4180 CSV file compatible with Anki import.
+ * Columns: Front, Back, Tags
+ */
+export function exportReviewCardsToAnkiCsv(
+  cards: ReviewCard[],
+  courses: Pick<Course, 'id' | 'name'>[]
+): string {
+  const courseMap = new Map(courses.map((c) => [c.id, c.name]));
+  const rows: string[] = ['Front,Back,Tags'];
+  for (const card of cards) {
+    const courseName = courseMap.get(card.courseId) ?? '';
+    const cleanTag = courseName.trim().replace(/\s+/g, '_');
+    const tags = cleanTag ? `ge-fera ${cleanTag}` : 'ge-fera';
+    rows.push(
+      [
+        escapeCsvCell(card.frontPrompt.trim()),
+        escapeCsvCell(card.backReference.trim()),
+        escapeCsvCell(tags),
+      ].join(',')
+    );
+  }
+  return `\uFEFF${rows.join('\r\n')}\r\n`;
 }

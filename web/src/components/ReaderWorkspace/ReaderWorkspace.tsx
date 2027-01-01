@@ -10,6 +10,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Compass,
+  Crop,
   Edit3,
   Languages,
   Lightbulb,
@@ -20,6 +21,7 @@ import {
   Moon,
   PenTool,
   Plus,
+  ScanText,
   Search,
   Sigma,
   Sparkles,
@@ -111,6 +113,13 @@ interface ReaderWorkspaceProps {
     launchApprentice?: boolean;
   }) => Promise<void>;
   onOpenSession: (sessionId: string) => void;
+  onCapturePdfRegion?: (params: {
+    courseId: string;
+    documentId: string;
+    location: string;
+    imageDataUrl: string;
+    launchApprentice?: boolean;
+  }) => Promise<void>;
 }
 
 type SideTab = 'assist' | 'connections' | 'notes';
@@ -185,6 +194,7 @@ export function ReaderWorkspace({
   onCheckSketch,
   onSaveSketchCapture,
   onOpenSession,
+  onCapturePdfRegion,
 }: ReaderWorkspaceProps) {
   const { lang, t } = useI18n();
   const courseDocs = useMemo(
@@ -283,6 +293,19 @@ export function ReaderWorkspace({
     Array<{ id: string; title: string; page: number; level: number }>
   >([]);
   const [pdfOutlineOpen, setPdfOutlineOpen] = useState(false);
+  const [cropMode, setCropMode] = useState(false);
+  const [cropDraft, setCropDraft] = useState<{
+    startX: number;
+    startY: number;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  } | null>(null);
+  const [croppedRegionUrl, setCroppedRegionUrl] = useState<string | null>(null);
+  const [busyCropAction, setBusyCropAction] = useState<'ocr' | 'quiz' | null>(null);
+  const cropModeRef = useRef(false);
+  cropModeRef.current = cropMode;
   const pdfScaleRef = useRef(pdfScale);
   pdfScaleRef.current = pdfScale;
   const pdfPageRef = useRef(pdfPage);
@@ -312,7 +335,14 @@ export function ReaderWorkspace({
 
   useEffect(() => {
     const onBack = (e: Event) => {
-      if (sketchOpen) {
+      if (cropMode) {
+        e.preventDefault();
+        setCropMode(false);
+        setCropDraft(null);
+      } else if (croppedRegionUrl) {
+        e.preventDefault();
+        setCroppedRegionUrl(null);
+      } else if (sketchOpen) {
         e.preventDefault();
         setSketchOpen(false);
       } else if (pdfOutlineOpen) {
@@ -328,11 +358,14 @@ export function ReaderWorkspace({
     };
     window.addEventListener('gf-android-back', onBack);
     return () => window.removeEventListener('gf-android-back', onBack);
-  }, [sketchOpen, pdfOutlineOpen, docSearchOpen, isCompactLayout, mobileSheetOpen]);
+  }, [cropMode, croppedRegionUrl, sketchOpen, pdfOutlineOpen, docSearchOpen, isCompactLayout, mobileSheetOpen]);
 
   useEffect(() => {
     setPageInputDraft(String(pdfPage));
-  }, [pdfPage]);
+    setCropMode(false);
+    setCropDraft(null);
+    setCroppedRegionUrl(null);
+  }, [pdfPage, activeDoc?.id]);
 
   useEffect(() => {
     if (activeDoc?.id && activeDoc.fileType === 'pdf' && lastRestoredDocIdRef.current === activeDoc.id) {
@@ -556,6 +589,7 @@ export function ReaderWorkspace({
       Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
 
     const onTouchStart = (e: TouchEvent) => {
+      if (cropModeRef.current) return;
       if (e.touches.length === 2) {
         swipeStart = null;
         pinchStartDist = Math.max(10, getTouchDist(e.touches[0], e.touches[1]));
@@ -574,6 +608,7 @@ export function ReaderWorkspace({
     };
 
     const onTouchMove = (e: TouchEvent) => {
+      if (cropModeRef.current) return;
       if (e.touches.length === 2 && pinchStartDist !== null) {
         e.preventDefault();
         const dist = getTouchDist(e.touches[0], e.touches[1]);
@@ -1005,6 +1040,26 @@ export function ReaderWorkspace({
                       <ListTree className="h-3.5 w-3.5" />
                     </button>
                   )}
+                  {onCapturePdfRegion && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCroppedRegionUrl(null);
+                        setCropDraft(null);
+                        setCropMode((v) => !v);
+                      }}
+                      title={t.readerCropRegionTitle}
+                      aria-label={t.readerCropRegionTitle}
+                      aria-pressed={cropMode}
+                      className={`rounded p-0.5 transition-colors cursor-pointer ${
+                        cropMode
+                          ? 'bg-[#1c1917] text-white'
+                          : 'text-[#44403c] hover:bg-white'
+                      }`}
+                    >
+                      <Crop className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={togglePdfDarkFilter}
@@ -1199,28 +1254,201 @@ export function ReaderWorkspace({
                         </div>
                       </div>
                     )}
+                    {cropMode && (
+                      <div className="animate-ea-fade-in flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-1.5 text-xs text-amber-900">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Crop className="h-3.5 w-3.5" />
+                          {t.readerCropHint}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCropMode(false);
+                            setCropDraft(null);
+                          }}
+                          className="rounded p-0.5 hover:bg-amber-100 cursor-pointer"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+                    {croppedRegionUrl && onCapturePdfRegion && (
+                      <div className="animate-ea-fade-in flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#e7e0d9] bg-white p-2.5 copilot-card-shadow">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <img
+                            src={croppedRegionUrl}
+                            alt="Cropped PDF region"
+                            className="h-12 max-w-[140px] rounded-lg border border-[#e7e0d9] bg-white object-contain"
+                          />
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={Boolean(busyCropAction)}
+                              onClick={async () => {
+                                setBusyCropAction('ocr');
+                                try {
+                                  await onCapturePdfRegion({
+                                    courseId: activeCourse.id,
+                                    documentId: activeDoc.id,
+                                    location: currentLocation,
+                                    imageDataUrl: croppedRegionUrl,
+                                    launchApprentice: false,
+                                  });
+                                  setCroppedRegionUrl(null);
+                                } finally {
+                                  setBusyCropAction(null);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-full bg-[#1c1917] px-3 py-1.5 text-[11px] font-medium text-white hover:bg-[#332e2b] disabled:opacity-50 cursor-pointer"
+                            >
+                              {busyCropAction === 'ocr' ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <ScanText className="h-3 w-3 text-amber-300" />
+                              )}
+                              {t.readerCropOcrBtn}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={Boolean(busyCropAction)}
+                              onClick={async () => {
+                                setBusyCropAction('quiz');
+                                try {
+                                  await onCapturePdfRegion({
+                                    courseId: activeCourse.id,
+                                    documentId: activeDoc.id,
+                                    location: currentLocation,
+                                    imageDataUrl: croppedRegionUrl,
+                                    launchApprentice: true,
+                                  });
+                                  setCroppedRegionUrl(null);
+                                } finally {
+                                  setBusyCropAction(null);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-full border border-[#e7e0d9] bg-[#faf6f2] px-3 py-1.5 text-[11px] font-medium text-[#1c1917] hover:border-[#1c1917] disabled:opacity-50 cursor-pointer"
+                            >
+                              {busyCropAction === 'quiz' ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Brain className="h-3 w-3 text-amber-600" />
+                              )}
+                              {t.readerCropQuizBtn}
+                            </button>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setCroppedRegionUrl(null)}
+                          className="rounded-full p-1 text-[#78716c] hover:bg-[#f3eeea] hover:text-[#1c1917] cursor-pointer"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
                     <div
                       ref={pdfStageRef}
                       className="flex justify-center overflow-x-auto rounded-2xl border border-[#e7e0d9] bg-[#ebe5de] p-3 sm:p-5"
                     >
-                      <canvas
-                        ref={canvasRef}
-                        style={{
-                          ...(pdfDarkFilter
-                            ? {
-                                filter:
-                                  'invert(0.88) hue-rotate(180deg) brightness(0.95) contrast(0.92)',
+                      <div className="relative inline-block">
+                        <canvas
+                          ref={canvasRef}
+                          style={{
+                            ...(pdfDarkFilter
+                              ? {
+                                  filter:
+                                    'invert(0.88) hue-rotate(180deg) brightness(0.95) contrast(0.92)',
+                                }
+                              : {}),
+                            ...(livePinchRatio !== 1
+                              ? {
+                                  transform: `scale(${livePinchRatio})`,
+                                  transformOrigin: 'top center',
+                                }
+                              : {}),
+                          }}
+                          className="block rounded-lg bg-white shadow-md transition-[filter] duration-200"
+                        />
+                        {cropMode && (
+                          <div
+                            onPointerDown={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              e.currentTarget.setPointerCapture(e.pointerId);
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+                              const y = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+                              setCropDraft({ startX: x, startY: y, x, y, w: 0, h: 0 });
+                            }}
+                            onPointerMove={(e) => {
+                              if (!cropDraft) return;
+                              e.preventDefault();
+                              e.stopPropagation();
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const cx = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+                              const cy = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+                              setCropDraft({
+                                startX: cropDraft.startX,
+                                startY: cropDraft.startY,
+                                x: Math.min(cropDraft.startX, cx),
+                                y: Math.min(cropDraft.startY, cy),
+                                w: Math.abs(cx - cropDraft.startX),
+                                h: Math.abs(cy - cropDraft.startY),
+                              });
+                            }}
+                            onPointerUp={(e) => {
+                              if (!cropDraft || !canvasRef.current) {
+                                setCropDraft(null);
+                                return;
                               }
-                            : {}),
-                          ...(livePinchRatio !== 1
-                            ? {
-                                transform: `scale(${livePinchRatio})`,
-                                transformOrigin: 'top center',
+                              e.preventDefault();
+                              e.stopPropagation();
+                              const finalBox = cropDraft;
+                              setCropDraft(null);
+                              if (finalBox.w < 16 || finalBox.h < 16) return;
+
+                              const canvas = canvasRef.current;
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const scaleX = rect.width > 0 ? canvas.width / rect.width : 1;
+                              const scaleY = rect.height > 0 ? canvas.height / rect.height : 1;
+                              const sx = Math.max(0, Math.floor(finalBox.x * scaleX));
+                              const sy = Math.max(0, Math.floor(finalBox.y * scaleY));
+                              const sw = Math.min(canvas.width - sx, Math.ceil(finalBox.w * scaleX));
+                              const sh = Math.min(canvas.height - sy, Math.ceil(finalBox.h * scaleY));
+                              if (sw < 16 || sh < 16) return;
+
+                              const out = document.createElement('canvas');
+                              out.width = sw;
+                              out.height = sh;
+                              const ctx = out.getContext('2d');
+                              if (!ctx) return;
+                              ctx.fillStyle = '#ffffff';
+                              ctx.fillRect(0, 0, sw, sh);
+                              ctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+                              let dataUrl = out.toDataURL('image/png');
+                              if (dataUrl.length > 1_500_000) {
+                                dataUrl = out.toDataURL('image/jpeg', 0.9);
                               }
-                            : {}),
-                        }}
-                        className="rounded-lg bg-white shadow-md transition-[filter] duration-200"
-                      />
+                              setCroppedRegionUrl(dataUrl);
+                              setCropMode(false);
+                            }}
+                            onPointerCancel={() => setCropDraft(null)}
+                            className="touch-none absolute inset-0 z-10 cursor-crosshair rounded-lg bg-[#1c1917]/15"
+                          >
+                            {cropDraft && cropDraft.w > 2 && cropDraft.h > 2 && (
+                              <div
+                                style={{
+                                  left: `${cropDraft.x}px`,
+                                  top: `${cropDraft.y}px`,
+                                  width: `${cropDraft.w}px`,
+                                  height: `${cropDraft.h}px`,
+                                }}
+                                className="pointer-events-none absolute border-2 border-amber-500 bg-amber-300/15 shadow-[0_0_0_9999px_rgba(28,25,23,0.28)]"
+                              />
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 )}

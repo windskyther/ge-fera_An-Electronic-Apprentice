@@ -6,6 +6,21 @@ import type { Course, CourseCategory, KnowledgeMatch } from './types.js';
 import type { WebSearchResult } from './webSearch.js';
 
 export type HomeRouteTarget = 'none' | 'course' | 'reader' | 'apprentice';
+export type HomeAnswerStyle = 'default' | 'rigorous' | 'feynman' | 'exam_prep';
+
+export interface HomeExplicitContextRef {
+  kind: 'course' | 'document';
+  id: string;
+  label: string;
+  courseId?: string;
+}
+
+export interface HomeResolvedContext {
+  kind: 'course' | 'document';
+  id: string;
+  label: string;
+  excerpts: string[];
+}
 
 export interface HomeRouteActionBadge {
   target: Exclude<HomeRouteTarget, 'none'> | 'capture';
@@ -149,6 +164,8 @@ export interface HomeRouteContext {
   documents: ReferenceDocument[];
   sessions: Array<{ id: string; courseId?: string; title: string; masteryScore: number }>;
   knowledgeHits: KnowledgeMatch[];
+  explicitContexts?: HomeResolvedContext[];
+  answerStyle?: HomeAnswerStyle;
   webSearch?: boolean;
   webResults?: WebSearchResult[];
   recentMessages?: Array<{ role: 'user' | 'assistant'; content: string }>;
@@ -219,6 +236,33 @@ export function buildHomeRouterMessages(ctx: HomeRouteContext): ChatMessage[] {
       : '';
 
   const isEn = ctx.language === 'en';
+  const styleInstruction =
+    ctx.answerStyle === 'rigorous'
+      ? isEn
+        ? '\nAnswer style preference: RIGOROUS — state assumptions/conditions explicitly, provide step-by-step derivations, and note edge cases.'
+        : '\n回答风格偏好：严格推导 —— 明确列出前提条件、逐步展开逻辑或数学推导，并指出边界/反例。'
+      : ctx.answerStyle === 'feynman'
+        ? isEn
+          ? '\nAnswer style preference: FEYNMAN — explain intuitively in plain language using a concrete analogy first, then summarize the key rule.'
+          : '\n回答风格偏好：费曼通俗 —— 先用直白语言和具体类比讲清本质，再收束到核心结论。'
+        : ctx.answerStyle === 'exam_prep'
+          ? isEn
+            ? '\nAnswer style preference: EXAM PREP — be ultra-concise with bulleted takeaways, key formulas, and common pitfalls.'
+            : '\n回答风格偏好：考前速记 —— 用紧凑要点列出核心定义、必背公式与高频陷阱。'
+          : '';
+
+  const explicitContextBlock =
+    ctx.explicitContexts && ctx.explicitContexts.length > 0
+      ? ctx.explicitContexts
+          .map(
+            (ec, idx) =>
+              `[@${idx + 1}] (${ec.kind === 'course' ? '课程' : '资料'} id="${ec.id}" · ${ec.label})\n${ec.excerpts
+                .map((ex) => `- ${ex}`)
+                .join('\n')}`
+          )
+          .join('\n\n')
+      : '';
+
   const nowLabel =
     ctx.currentDateTime ??
     new Date().toLocaleString(isEn ? 'en-US' : 'zh-CN', {
@@ -239,7 +283,7 @@ export function buildHomeRouterMessages(ctx: HomeRouteContext): ChatMessage[] {
 3. "apprentice"（小悟 · 电子学生）：用户想“讲给小悟听 / 费曼复述 / 考考小悟 / 检验自己有没有真懂 / 闭卷排雷”。
 4. "none"：纯粹的问答、推导、检索或闲聊，留在对话页直接回答即可。
 
-输出语言要求：${isEn ? 'Reply and actionLabel MUST be written in concise natural English.' : 'reply 与 actionLabel 使用简洁自然的中文。'}
+输出语言要求：${isEn ? 'Reply and actionLabel MUST be written in concise natural English.' : 'reply 与 actionLabel 使用简洁自然的中文。'}${styleInstruction}
 
 重要判断规则：
 - 若用户上传了资料文件：必须匹配最合适的已有课程 targetCourseId（或若完全属于新学科则填写 newCourse），并根据用户意图路由到 "reader"（默认精读）、"apprentice"（若明确要考小悟/排雷）或 "course"（若只要求归档整理）。
@@ -282,6 +326,7 @@ ${sessionList || '（暂无）'}
 
 本地知识库检索命中：
 ${hitBlock}
+${explicitContextBlock ? `\n用户显式 @ 指定的参考上下文（请优先依据以下内容作答，必要时可引用对应文档）：\n${explicitContextBlock}\n` : ''}
 ${webBlock ? `\n实时联网检索结果（仅采纳与用户问题直接相关且时效匹配的信息，忽略偏题、过时或地区不符的检索噪音；若检索结果不足以确认最新事实请如实说明）：\n${webBlock}\n` : ''}
 ${historyBlock ? `最近对话：\n${historyBlock}\n\n` : ''}本次上传附件：
 ${attachmentBlock}
@@ -324,4 +369,60 @@ export function inferCategoryFromText(text: string): CourseCategory {
     return 'humanities';
   }
   return 'stem';
+}
+
+/**
+ * Exports a saved Home conversation to a clean, portable Markdown note.
+ */
+export function exportConversationToMarkdown(
+  conv: {
+    title: string;
+    messages: HomeChatMessage[];
+    createdAt: number;
+    updatedAt: number;
+  },
+  language: 'zh' | 'en' = 'zh'
+): string {
+  const isEn = language === 'en';
+  const exportedAt = new Date(conv.updatedAt || Date.now()).toLocaleString(
+    isEn ? 'en-US' : 'zh-CN',
+    {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }
+  );
+  const lines: string[] = [
+    `# ${conv.title || (isEn ? 'Conversation' : '对话记录')}`,
+    '',
+    `> ${isEn ? 'Updated' : '更新时间'}：${exportedAt}`,
+    '',
+  ];
+
+  for (const msg of conv.messages) {
+    const roleLabel =
+      msg.role === 'user' ? (isEn ? '## You' : '## 我') : isEn ? '## Assistant' : '## ge-fēra';
+    lines.push(roleLabel);
+    lines.push('');
+    if (msg.attachments && msg.attachments.length > 0) {
+      lines.push(
+        `_${isEn ? 'Attachments' : '附件'}：${msg.attachments.map((a) => a.fileName).join(', ')}_`
+      );
+      lines.push('');
+    }
+    lines.push(msg.content.trim());
+    if (msg.webSources && msg.webSources.length > 0) {
+      lines.push('');
+      lines.push(isEn ? '**Sources:**' : '**参考来源：**');
+      for (const src of msg.webSources) {
+        lines.push(`- [${src.title}](${src.url})`);
+      }
+    }
+    lines.push('');
+  }
+
+  return lines.join('\n').trim() + '\n';
 }

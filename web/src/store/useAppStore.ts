@@ -37,7 +37,10 @@ import {
   type CourseCategory,
   type ExamQuestion,
   type HelpLevel,
+  type HomeAnswerStyle,
   type HomeChatMessage,
+  type HomeExplicitContextRef,
+  type HomeResolvedContext,
   type HomeRouteActionBadge,
   type LLMClient,
   type NodeStatus,
@@ -175,6 +178,8 @@ interface AppState {
     }>,
     options?: {
       webSearch?: boolean;
+      contextRefs?: HomeExplicitContextRef[];
+      answerStyle?: HomeAnswerStyle;
     }
   ) => Promise<void>;
   selectHomeConversation: (conversationId: string) => void;
@@ -185,12 +190,20 @@ interface AppState {
   stopHomeMessage: (conversationId?: string) => void;
   regenerateHomeMessage: (
     conversationId?: string,
-    options?: { webSearch?: boolean }
+    options?: {
+      webSearch?: boolean;
+      contextRefs?: HomeExplicitContextRef[];
+      answerStyle?: HomeAnswerStyle;
+    }
   ) => Promise<void>;
   editAndResendHomeMessage: (
     messageId: string,
     newContent: string,
-    options?: { webSearch?: boolean }
+    options?: {
+      webSearch?: boolean;
+      contextRefs?: HomeExplicitContextRef[];
+      answerStyle?: HomeAnswerStyle;
+    }
   ) => Promise<void>;
   clearHomeMessages: () => Promise<void>;
   // Cross-device Sync & Studio
@@ -300,6 +313,10 @@ interface AppState {
   gradeReviewCard: (cardId: string, quality: ReviewQuality) => Promise<void>;
   dismissReviewCard: (cardId: string) => void;
   deleteReviewCard: (cardId: string) => Promise<void>;
+  updateReviewCard: (
+    cardId: string,
+    patch: Partial<Pick<ReviewCard, 'courseId' | 'frontPrompt' | 'backReference'>>
+  ) => Promise<void>;
   addReviewCardFromChat: (params: {
     courseId: string;
     frontPrompt: string;
@@ -530,7 +547,11 @@ interface HomeRoutingTurnParams {
   }>;
   previousMessages: HomeChatMessage[];
   updatedConvWithUser: HomeConversation;
-  options?: { webSearch?: boolean };
+  options?: {
+    webSearch?: boolean;
+    contextRefs?: HomeExplicitContextRef[];
+    answerStyle?: HomeAnswerStyle;
+  };
 }
 
 async function runHomeConversationTurn(
@@ -583,7 +604,11 @@ async function runHomeConversationTurn(
     // Fast multimodal board/problem capture path when images are attached without documents
     if (images.length > 0 && files.length === 0) {
       const lowerText = text.toLowerCase();
+      const explicitCourseRef = options?.contextRefs?.find((r) => r.kind === 'course');
       const matchedCourse =
+        (explicitCourseRef
+          ? stateSnap.courses.find((c) => c.id === explicitCourseRef.id)
+          : undefined) ??
         stateSnap.courses.find((c) => lowerText && lowerText.includes(c.name.toLowerCase())) ??
         stateSnap.courses.find((c) => c.id === stateSnap.activeCourseId) ??
         stateSnap.courses[0];
@@ -725,6 +750,49 @@ async function runHomeConversationTurn(
       },
     }));
 
+    // Resolve explicit @course / @document references into grounded context excerpts
+    const explicitContexts: HomeResolvedContext[] = [];
+    if (options?.contextRefs && options.contextRefs.length > 0) {
+      for (const ref of options.contextRefs) {
+        if (ref.kind === 'document') {
+          const doc = stateSnap.documents.find((d) => d.id === ref.id);
+          if (!doc) continue;
+          const retrieved = retrieveRelevantExcerpts([doc], text || doc.fileName, 3);
+          const excerpts =
+            retrieved.length > 0
+              ? retrieved.map((r) => `[${r.location}] ${r.text.slice(0, 420)}`)
+              : doc.chunks.slice(0, 2).map((c) => `[${c.location}] ${c.text.slice(0, 420)}`);
+          if (excerpts.length > 0) {
+            explicitContexts.push({ kind: 'document', id: doc.id, label: doc.fileName, excerpts });
+          }
+        } else {
+          const cDocs = stateSnap.documents.filter(
+            (d) => d.courseId === ref.id && d.sessionId === ''
+          );
+          const retrieved =
+            cDocs.length > 0 ? retrieveRelevantExcerpts(cDocs, text || ref.label, 3) : [];
+          const excerpts = retrieved.map(
+            (r) => `[${r.fileName} · ${r.location}] ${r.text.slice(0, 360)}`
+          );
+          const recentAnns = stateSnap.annotations
+            .filter((a) => a.courseId === ref.id)
+            .slice(0, 2)
+            .map((a) => `[批注 · ${a.location}] ${a.quote}${a.note ? `：${a.note}` : ''}`);
+          const recentCaps = stateSnap.captures
+            .filter((c) => c.courseId === ref.id)
+            .slice(0, 2)
+            .map((c) => `[速记 · ${c.title}] ${c.extractedMarkdown.slice(0, 280)}`);
+          const combined = [...excerpts, ...recentAnns, ...recentCaps].slice(0, 5);
+          explicitContexts.push({
+            kind: 'course',
+            id: ref.id,
+            label: ref.label,
+            excerpts: combined.length > 0 ? combined : ['（该课程暂无已沉淀资料）'],
+          });
+        }
+      }
+    }
+
     const router = new StudyRouterEngine(buildClient(stateSnap.settings));
     const decision = await router.route(
       {
@@ -748,6 +816,8 @@ async function runHomeConversationTurn(
           masteryScore: s.brain.masteryScore,
         })),
         knowledgeHits,
+        explicitContexts: explicitContexts.length > 0 ? explicitContexts : undefined,
+        answerStyle: options?.answerStyle,
         webSearch: enableNativeSearchTool,
         webResults,
         recentMessages: previousMessages.slice(-4).map((m) => ({
@@ -2481,6 +2551,23 @@ export const useAppStore = create<AppState>((set, get) => ({
     await db.reviewCards.delete(cardId);
     set((state) => ({
       reviewCards: state.reviewCards.filter((c) => c.id !== cardId),
+    }));
+    void broadcastCrossWindowSync();
+  },
+
+  updateReviewCard: async (cardId, patch) => {
+    const existing = get().reviewCards.find((c) => c.id === cardId);
+    if (!existing) return;
+    const updated: ReviewCard = {
+      ...existing,
+      ...(patch.courseId ? { courseId: patch.courseId } : {}),
+      ...(patch.frontPrompt !== undefined ? { frontPrompt: patch.frontPrompt.trim() } : {}),
+      ...(patch.backReference !== undefined ? { backReference: patch.backReference.trim() } : {}),
+      updatedAt: Date.now(),
+    };
+    await db.reviewCards.put(updated);
+    set((state) => ({
+      reviewCards: state.reviewCards.map((c) => (c.id === cardId ? updated : c)),
     }));
     void broadcastCrossWindowSync();
   },

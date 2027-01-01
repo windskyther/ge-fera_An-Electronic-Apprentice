@@ -19,11 +19,13 @@ import {
   applyUncertainSpanFix,
   buildApprenticeTeachMessages,
   buildCourseCompositeBrain,
+  buildHomeRouterMessages,
   buildStudyMaterialDigest,
   buildTraceableStudioArtifact,
   chunkDocumentSections,
   computeBrainDiff,
   computeDocumentCoverage,
+  computeStudyAnalytics,
   createEmptyBrain,
   createReviewCard,
   decodeMqttPackets,
@@ -39,6 +41,8 @@ import {
   encodeSubscribePacket,
   encryptJson,
   enqueueSyncEnvelope,
+  exportConversationToMarkdown,
+  exportReviewCardsToAnkiCsv,
   extractJsonObject,
   extractStreamingJsonStringField,
   filterAndRankWebResults,
@@ -2196,5 +2200,174 @@ describe('ge-fēra cross-course knowledge search, SM-2 review, and reader assist
     expect(client.url).toBe('wss://public.cloud.shiftr.io/');
     expect(client.username).toBe('public');
     expect(client.password).toBe('public');
+  });
+
+  it('exports review cards to Anki CSV with UTF-8 BOM, RFC-4180 escaping, <br> newlines, and course tags', () => {
+    const courses = [{ id: 'c_ds', name: '数据结构 101' }];
+    const card = createReviewCard({
+      courseId: 'c_ds',
+      sourceType: 'annotation',
+      sourceId: 's_1',
+      frontPrompt: '什么是"红黑树", 特征是什么?\n请列出',
+      backReference: '1. 节点非红即黑\n2. 根为黑',
+      now: 1000,
+    });
+    const csv = exportReviewCardsToAnkiCsv([card], courses);
+    expect(csv.startsWith('\uFEFFFront,Back,Tags\r\n')).toBe(true);
+    expect(csv).toContain('"什么是""红黑树"", 特征是什么?<br>请列出"');
+    expect(csv).toContain('1. 节点非红即黑<br>2. 根为黑');
+    expect(csv).toContain('ge-fera');
+    expect(csv).toContain('数据结构_101');
+  });
+
+  it('injects explicit @contexts and answerStyle into home router prompts and exports conversation markdown', () => {
+    const msgs = buildHomeRouterMessages({
+      userText: '用简单话解释归并排序',
+      courses: [],
+      documents: [],
+      sessions: [],
+      knowledgeHits: [],
+      attachedFiles: [],
+      recentMessages: [],
+      explicitContexts: [
+        {
+          kind: 'document',
+          id: 'doc_algo',
+          label: '算法导论.pdf',
+          excerpts: ['第 2 章：分治法将问题划分为子问题并归并。'],
+        },
+      ],
+      answerStyle: 'feynman',
+    });
+    const combined = msgs.map((m) => m.content).join('\n');
+    expect(combined).toContain('费曼');
+    expect(combined).toContain('算法导论.pdf');
+    expect(combined).toContain('分治法将问题划分为子问题并归并');
+
+    const md = exportConversationToMarkdown(
+      {
+        title: '归并排序问答',
+        createdAt: 1700000000000,
+        updatedAt: 1700000000000,
+        messages: [
+          {
+            id: 'u1',
+            role: 'user',
+            content: '归并排序稳定吗？',
+            attachments: [{ fileName: 'sort.pdf', fileType: 'pdf' }],
+            timestamp: 1700000000000,
+          },
+          {
+            id: 'a1',
+            role: 'assistant',
+            content: '稳定，时间复杂度 O(n log n)。',
+            webSources: [{ title: 'Wikipedia', url: 'https://en.wikipedia.org/wiki/Merge_sort' }],
+            timestamp: 1700000001000,
+          },
+        ],
+      },
+      'zh'
+    );
+    expect(md).toContain('# 归并排序问答');
+    expect(md).toContain('## 我');
+    expect(md).toContain('sort.pdf');
+    expect(md).toContain('## ge-fēra');
+    expect(md).toContain('[Wikipedia](https://en.wikipedia.org/wiki/Merge_sort)');
+  });
+
+  it('computes 84-day study heatmap, streak, course mastery, and exam breakthroughs', () => {
+    const DAY = 86_400_000;
+    const now = new Date(2027, 0, 2, 12, 0, 0).getTime();
+    const brain = createEmptyBrain('操作系统', '小悟', 'b_os');
+    brain.concepts.push({
+      id: 'c1',
+      label: '死锁',
+      understanding: '四个必要条件',
+      confidence: 0.9,
+      status: 'solid',
+      origin: 'taught',
+      sourceMessageIds: [],
+      updatedAt: now,
+    });
+    brain.rules.push({
+      id: 'r1',
+      statement: '破除任一条件即可预防死锁',
+      condition: '系统设计时',
+      relatedConceptIds: ['c1'],
+      origin: 'taught',
+      sourceMessageIds: [],
+      updatedAt: now,
+    });
+
+    const summary = computeStudyAnalytics(
+      {
+        courses: [
+          {
+            id: 'c_os',
+            name: '操作系统',
+            category: 'stem',
+            accentColor: '#0f766e',
+            description: '',
+            createdAt: now - 5 * DAY,
+            updatedAt: now,
+          },
+        ],
+        documents: [],
+        annotations: [],
+        captures: [],
+        sessions: [
+          {
+            id: 's_os',
+            courseId: 'c_os',
+            title: '死锁专题',
+            brain: { ...brain, masteryScore: 85 } as typeof brain & { masteryScore?: number },
+            examHistory: [
+              {
+                id: 'ex1',
+                question: { id: 'q1', prompt: '如何预防死锁？' },
+                diagnosis: { isCorrect: false, score: 40, misconceptionSummary: '漏掉循环等待' },
+                timestamp: now - DAY,
+              },
+              {
+                id: 'ex2',
+                question: { id: 'q1', prompt: '如何预防死锁？' },
+                diagnosis: { isCorrect: true, score: 92, misconceptionSummary: null },
+                timestamp: now,
+              },
+            ],
+            createdAt: now - DAY,
+            updatedAt: now,
+          },
+        ],
+        reviewCards: [
+          {
+            ...createReviewCard({
+              courseId: 'c_os',
+              sourceType: 'annotation',
+              sourceId: 'm1',
+              frontPrompt: 'F',
+              backReference: 'B',
+              now: now - DAY,
+            }),
+            repetitions: 2,
+            intervalDays: 3,
+            updatedAt: now,
+          },
+        ],
+        conversations: [
+          { id: 'h1', messages: [{ role: 'user', timestamp: now }] },
+        ],
+      },
+      now
+    );
+
+    expect(summary.heatmapDays).toHaveLength(84);
+    expect(summary.currentStreakDays).toBe(2);
+    expect(summary.solidConcepts).toBe(1);
+    expect(summary.fixedMisconceptionsCount).toBe(1);
+    expect(summary.courseMastery).toHaveLength(1);
+    expect(summary.recentBreakthroughs).toHaveLength(1);
+    expect(summary.recentBreakthroughs[0].prevScore).toBe(40);
+    expect(summary.recentBreakthroughs[0].nextScore).toBe(92);
   });
 });

@@ -1,6 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Brain, CheckCircle2, Eye, Layers, Trash2, X } from 'lucide-react';
 import {
+  Brain,
+  CheckCircle2,
+  Download,
+  Eye,
+  Layers,
+  Pencil,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  exportReviewCardsToAnkiCsv,
   isCardDue,
   type Course,
   type ReviewCard,
@@ -16,6 +27,15 @@ interface ReviewCenterDrawerProps {
   onClose: () => void;
   onGradeCard: (cardId: string, quality: ReviewQuality) => Promise<void>;
   onDeleteCard: (cardId: string) => Promise<void>;
+  onAddCard?: (params: {
+    courseId: string;
+    frontPrompt: string;
+    backReference: string;
+  }) => Promise<void>;
+  onUpdateCard?: (
+    cardId: string,
+    patch: { courseId?: string; frontPrompt?: string; backReference?: string }
+  ) => Promise<void>;
   onReviewWithApprentice: (courseId: string, prompt: string) => void;
 }
 
@@ -28,6 +48,8 @@ export function ReviewCenterDrawer({
   onClose,
   onGradeCard,
   onDeleteCard,
+  onAddCard,
+  onUpdateCard,
   onReviewWithApprentice,
 }: ReviewCenterDrawerProps) {
   const { t } = useI18n();
@@ -37,6 +59,15 @@ export function ReviewCenterDrawer({
   const [courseFilter, setCourseFilter] = useState<string>('all');
   const [focusedCardId, setFocusedCardId] = useState<string | null>(null);
   const [showAnswer, setShowAnswer] = useState(false);
+
+  // Create / Edit inline form states
+  const [creating, setCreating] = useState(false);
+  const [editingCardId, setEditingCardId] = useState<string | null>(null);
+  const [formCourseId, setFormCourseId] = useState<string>(courses[0]?.id ?? '');
+  const [formFront, setFormFront] = useState('');
+  const [formBack, setFormBack] = useState('');
+  const [formBusy, setFormBusy] = useState(false);
+
   const prevOpenRef = useRef(false);
   const closeTimerRef = useRef<number | null>(null);
 
@@ -51,6 +82,8 @@ export function ReviewCenterDrawer({
       setIsClosing(false);
       setRendered(true);
       setShowAnswer(false);
+      setCreating(false);
+      setEditingCardId(null);
     } else if (!open && wasOpen) {
       setIsClosing(true);
       if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
@@ -67,15 +100,6 @@ export function ReviewCenterDrawer({
       if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
     };
   }, []);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
 
   const courseMap = useMemo(() => {
     return new Map(courses.map((c) => [c.id, c]));
@@ -109,15 +133,8 @@ export function ReviewCenterDrawer({
 
   useEffect(() => {
     setShowAnswer(false);
+    setEditingCardId(null);
   }, [activeCard?.id]);
-
-  if (!rendered) return null;
-
-  const formatDueLabel = (card: ReviewCard) => {
-    if (isCardDue(card)) return t.reviewDueNow;
-    const diffDays = Math.max(1, Math.ceil((card.nextReviewAt - Date.now()) / DAY_MS));
-    return t.reviewInDays(diffDays);
-  };
 
   const handleGrade = async (quality: ReviewQuality) => {
     if (!activeCard) return;
@@ -129,11 +146,139 @@ export function ReviewCenterDrawer({
     }
   };
 
+  // Keyboard shortcuts: Escape close, Space flip, 1/2/3 grade
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (creating) {
+          setCreating(false);
+          return;
+        }
+        if (editingCardId) {
+          setEditingCardId(null);
+          return;
+        }
+        onClose();
+        return;
+      }
+
+      if (creating || editingCardId || !activeCard) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+
+      if (e.code === 'Space' && !showAnswer) {
+        e.preventDefault();
+        setShowAnswer(true);
+      } else if (showAnswer && e.key === '1') {
+        e.preventDefault();
+        void handleGrade(1);
+      } else if (showAnswer && e.key === '2') {
+        e.preventDefault();
+        void handleGrade(4);
+      } else if (showAnswer && e.key === '3') {
+        e.preventDefault();
+        void handleGrade(5);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose, creating, editingCardId, activeCard, showAnswer]);
+
+  if (!rendered) return null;
+
+  const formatDueLabel = (card: ReviewCard) => {
+    if (isCardDue(card)) return t.reviewDueNow;
+    const diffDays = Math.max(1, Math.ceil((card.nextReviewAt - Date.now()) / DAY_MS));
+    return t.reviewInDays(diffDays);
+  };
+
   const handleDelete = async (cardId: string) => {
     await onDeleteCard(cardId);
     if (focusedCardId === cardId) {
       setFocusedCardId(null);
     }
+  };
+
+  const openCreateForm = () => {
+    setEditingCardId(null);
+    setCreating(true);
+    setFormCourseId(courseFilter !== 'all' ? courseFilter : courses[0]?.id ?? '');
+    setFormFront('');
+    setFormBack('');
+  };
+
+  const openEditForm = (card: ReviewCard) => {
+    setCreating(false);
+    setEditingCardId(card.id);
+    setFormCourseId(card.courseId);
+    setFormFront(card.frontPrompt);
+    setFormBack(card.backReference);
+  };
+
+  const handleSaveCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onAddCard || !formCourseId || !formFront.trim() || !formBack.trim() || formBusy) return;
+    setFormBusy(true);
+    try {
+      await onAddCard({
+        courseId: formCourseId,
+        frontPrompt: formFront.trim(),
+        backReference: formBack.trim(),
+      });
+      setCreating(false);
+      setFormFront('');
+      setFormBack('');
+      setTab('all');
+    } finally {
+      setFormBusy(false);
+    }
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (
+      !onUpdateCard ||
+      !editingCardId ||
+      !formFront.trim() ||
+      !formBack.trim() ||
+      formBusy
+    ) {
+      return;
+    }
+    setFormBusy(true);
+    try {
+      await onUpdateCard(editingCardId, {
+        courseId: formCourseId || undefined,
+        frontPrompt: formFront.trim(),
+        backReference: formBack.trim(),
+      });
+      setEditingCardId(null);
+    } finally {
+      setFormBusy(false);
+    }
+  };
+
+  const handleExportAnki = () => {
+    const cardsToExport = listCards.length > 0 ? listCards : reviewCards;
+    if (cardsToExport.length === 0) return;
+    const csv = exportReviewCardsToAnkiCsv(cardsToExport, courses);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const d = new Date();
+    const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(
+      d.getDate()
+    ).padStart(2, '0')}`;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ge-fera-anki-${stamp}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -150,7 +295,7 @@ export function ReviewCenterDrawer({
         }`}
       >
         {/* Header */}
-        <div className="pt-safe flex shrink-0 items-center justify-between border-b border-[#e7e0d9] bg-white px-5 py-3.5">
+        <div className="pt-safe flex shrink-0 items-center justify-between gap-2 border-b border-[#e7e0d9] bg-white px-5 py-3.5">
           <div className="flex items-center gap-2">
             <Layers className="h-4 w-4 text-amber-600" />
             <h3 className="text-sm font-semibold text-[#1c1917]">{t.reviewCenterTitle}</h3>
@@ -160,14 +305,41 @@ export function ReviewCenterDrawer({
               </span>
             )}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t.chatCloseTip}
-            className="rounded-full p-1.5 text-[#78716c] hover:bg-[#f3eeea] hover:text-[#1c1917] cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1">
+            {onAddCard && courses.length > 0 && (
+              <button
+                type="button"
+                onClick={openCreateForm}
+                title={t.reviewAddCard}
+                aria-label={t.reviewAddCard}
+                className={`rounded-full p-1.5 transition-colors cursor-pointer ${
+                  creating
+                    ? 'bg-[#1c1917] text-white'
+                    : 'text-[#78716c] hover:bg-[#f3eeea] hover:text-[#1c1917]'
+                }`}
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={reviewCards.length === 0}
+              onClick={handleExportAnki}
+              title={t.reviewExportAnki}
+              aria-label={t.reviewExportAnki}
+              className="rounded-full p-1.5 text-[#78716c] hover:bg-[#f3eeea] hover:text-[#1c1917] disabled:opacity-35 cursor-pointer"
+            >
+              <Download className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t.chatCloseTip}
+              className="rounded-full p-1.5 text-[#78716c] hover:bg-[#f3eeea] hover:text-[#1c1917] cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Tabs & Course Filter */}
@@ -224,6 +396,62 @@ export function ReviewCenterDrawer({
 
         {/* Body */}
         <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-4">
+          {/* Inline Create Card Form */}
+          {creating && (
+            <form
+              onSubmit={(e) => void handleSaveCreate(e)}
+              className="animate-ea-fade-in rounded-2xl border border-[#1c1917]/25 bg-white p-4 copilot-card-shadow space-y-2.5"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[#1c1917]">{t.reviewAddCard}</span>
+                <select
+                  value={formCourseId}
+                  onChange={(e) => setFormCourseId(e.target.value)}
+                  className="max-w-[160px] truncate rounded-lg border border-[#e7e0d9] bg-[#faf6f2] px-2 py-1 text-[11px] text-[#44403c] focus:border-[#1c1917] focus:outline-none"
+                >
+                  {courses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <textarea
+                rows={2}
+                required
+                autoFocus
+                value={formFront}
+                onChange={(e) => setFormFront(e.target.value)}
+                placeholder={t.reviewFrontPlaceholder}
+                className="w-full resize-none rounded-xl border border-[#e7e0d9] bg-[#faf6f2] px-3 py-2 text-xs text-[#1c1917] placeholder:text-[#9b938b] focus:border-[#1c1917] focus:bg-white focus:outline-none"
+              />
+              <textarea
+                rows={3}
+                required
+                value={formBack}
+                onChange={(e) => setFormBack(e.target.value)}
+                placeholder={t.reviewBackPlaceholder}
+                className="w-full resize-none rounded-xl border border-[#e7e0d9] bg-[#faf6f2] px-3 py-2 text-xs text-[#1c1917] placeholder:text-[#9b938b] focus:border-[#1c1917] focus:bg-white focus:outline-none"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCreating(false)}
+                  className="rounded-full px-3 py-1 text-xs text-[#6e6760] hover:bg-[#f3eeea] cursor-pointer"
+                >
+                  {t.settingsCancel}
+                </button>
+                <button
+                  type="submit"
+                  disabled={formBusy || !formFront.trim() || !formBack.trim()}
+                  className="rounded-full bg-[#1c1917] px-4 py-1 text-xs font-medium text-white hover:bg-[#332e2b] disabled:opacity-45 cursor-pointer"
+                >
+                  {t.courseSaveBtn}
+                </button>
+              </div>
+            </form>
+          )}
+
           {!activeCard ? (
             <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-[#dfd8d0] bg-white/60 px-6 py-12 text-center">
               <CheckCircle2 className="h-7 w-7 text-emerald-600/80" strokeWidth={1.6} />
@@ -231,6 +459,59 @@ export function ReviewCenterDrawer({
                 {tab === 'due' ? t.reviewEmptyDue : t.reviewEmptyAll}
               </p>
             </div>
+          ) : editingCardId === activeCard.id ? (
+            <form
+              onSubmit={(e) => void handleSaveEdit(e)}
+              className="animate-ea-fade-in rounded-2xl border border-[#1c1917]/25 bg-white p-4 copilot-card-shadow space-y-2.5"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[#1c1917]">{t.reviewEditCard}</span>
+                <select
+                  value={formCourseId}
+                  onChange={(e) => setFormCourseId(e.target.value)}
+                  className="max-w-[160px] truncate rounded-lg border border-[#e7e0d9] bg-[#faf6f2] px-2 py-1 text-[11px] text-[#44403c] focus:border-[#1c1917] focus:outline-none"
+                >
+                  {courses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <textarea
+                rows={2}
+                required
+                autoFocus
+                value={formFront}
+                onChange={(e) => setFormFront(e.target.value)}
+                placeholder={t.reviewFrontPlaceholder}
+                className="w-full resize-none rounded-xl border border-[#e7e0d9] bg-[#faf6f2] px-3 py-2 text-xs text-[#1c1917] focus:border-[#1c1917] focus:bg-white focus:outline-none"
+              />
+              <textarea
+                rows={3}
+                required
+                value={formBack}
+                onChange={(e) => setFormBack(e.target.value)}
+                placeholder={t.reviewBackPlaceholder}
+                className="w-full resize-none rounded-xl border border-[#e7e0d9] bg-[#faf6f2] px-3 py-2 text-xs text-[#1c1917] focus:border-[#1c1917] focus:bg-white focus:outline-none"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingCardId(null)}
+                  className="rounded-full px-3 py-1 text-xs text-[#6e6760] hover:bg-[#f3eeea] cursor-pointer"
+                >
+                  {t.settingsCancel}
+                </button>
+                <button
+                  type="submit"
+                  disabled={formBusy || !formFront.trim() || !formBack.trim()}
+                  className="rounded-full bg-[#1c1917] px-4 py-1 text-xs font-medium text-white hover:bg-[#332e2b] disabled:opacity-45 cursor-pointer"
+                >
+                  {t.courseSaveBtn}
+                </button>
+              </div>
+            </form>
           ) : (
             <div className="rounded-2xl border border-[#e7e0d9] bg-white p-4 copilot-card-shadow space-y-3.5">
               {/* Card metadata */}
@@ -246,15 +527,28 @@ export function ReviewCenterDrawer({
                     {courseMap.get(activeCard.courseId)?.name ?? ''}
                   </span>
                 </div>
-                <span
-                  className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                    isCardDue(activeCard)
-                      ? 'bg-amber-100 text-amber-800'
-                      : 'bg-[#f3eeea] text-[#6e6760]'
-                  }`}
-                >
-                  {formatDueLabel(activeCard)}
-                </span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {onUpdateCard && (
+                    <button
+                      type="button"
+                      onClick={() => openEditForm(activeCard)}
+                      title={t.reviewEditCard}
+                      aria-label={t.reviewEditCard}
+                      className="rounded-md p-1 text-[#9b938b] hover:bg-[#f3eeea] hover:text-[#1c1917] cursor-pointer"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                      isCardDue(activeCard)
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-[#f3eeea] text-[#6e6760]'
+                    }`}
+                  >
+                    {formatDueLabel(activeCard)}
+                  </span>
+                </div>
               </div>
 
               {/* Front Prompt */}
@@ -315,6 +609,10 @@ export function ReviewCenterDrawer({
                   </button>
                 </div>
               )}
+
+              <div className="hidden text-center text-[10px] text-[#9b938b] md:block">
+                {t.reviewKeyboardHint}
+              </div>
             </div>
           )}
 

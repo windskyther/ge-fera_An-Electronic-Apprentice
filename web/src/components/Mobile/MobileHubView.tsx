@@ -3,12 +3,10 @@ import {
   ArrowUpRight,
   BookOpen,
   Camera,
-  FileOutput,
   FolderKanban,
   Layers,
   Loader2,
   Search,
-  Wifi,
   X,
 } from 'lucide-react';
 import {
@@ -34,7 +32,6 @@ interface MobileHubViewProps {
   sessions: StudySession[];
   conversations: HomeConversation[];
   isAnalyzingCapture?: boolean;
-  syncConnected?: boolean;
   dueReviewCount?: number;
   mobileKeyboardOpen?: boolean;
   onOpenCourses: () => void;
@@ -49,8 +46,6 @@ interface MobileHubViewProps {
     imageDataUrl: string;
     fileName?: string;
   }) => Promise<void>;
-  onOpenSync: () => void;
-  onOpenStudio: () => void;
 }
 
 /**
@@ -65,7 +60,6 @@ export function MobileHubView({
   sessions,
   conversations,
   isAnalyzingCapture = false,
-  syncConnected = false,
   dueReviewCount = 0,
   mobileKeyboardOpen = false,
   onOpenCourses,
@@ -76,8 +70,6 @@ export function MobileHubView({
   onOpenConversation,
   onInspectCapture,
   onCaptureBoardPhoto,
-  onOpenSync,
-  onOpenStudio,
 }: MobileHubViewProps) {
   const { t } = useI18n();
   const [query, setQuery] = useState('');
@@ -149,21 +141,6 @@ export function MobileHubView({
       onClick: () => photoInputRef.current?.click(),
     },
     {
-      id: 'sync',
-      title: t.mobileHubSyncTile,
-      icon: Wifi,
-      iconColor: 'text-teal-600',
-      connected: syncConnected,
-      onClick: onOpenSync,
-    },
-    {
-      id: 'studio',
-      title: t.mobileHubStudioTile,
-      icon: FileOutput,
-      iconColor: 'text-violet-600',
-      onClick: onOpenStudio,
-    },
-    {
       id: 'review',
       title: t.mobileHubReviewTile,
       icon: Layers,
@@ -202,9 +179,6 @@ export function MobileHubView({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[15px] font-semibold text-[#1c1917]">{tile.title}</span>
-                    {'connected' in tile && tile.connected && (
-                      <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
-                    )}
                     {'badgeCount' in tile && (tile.badgeCount ?? 0) > 0 && (
                       <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800">
                         {tile.badgeCount}

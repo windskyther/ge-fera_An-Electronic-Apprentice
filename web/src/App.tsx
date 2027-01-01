@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
+  BookmarkPlus,
   BookOpen,
   Brain,
   ChevronDown,
   ClipboardCheck,
   Download,
-  FileOutput,
   FileText,
   FolderKanban,
   Home,
@@ -29,12 +29,12 @@ import {
   SquarePen,
   Trash2,
   Upload,
-  Wifi,
   X,
 } from 'lucide-react';
 import {
   P2PCodeSyncClient,
   detectLocalDevice,
+  exportConversationToMarkdown,
   flushOfflineQueue,
   isCardDue,
   type HandoffStatePayload,
@@ -57,12 +57,10 @@ import { MobileDrawer } from './components/Mobile/MobileDrawer.js';
 import { MobileHubView } from './components/Mobile/MobileHubView.js';
 import { NewSessionModal } from './components/Modals/NewSessionModal.js';
 import { ResetBrainModal } from './components/Modals/ResetBrainModal.js';
-import { SettingsModal } from './components/Modals/SettingsModal.js';
+import { SettingsModal, type SettingsTab } from './components/Modals/SettingsModal.js';
 import { ReaderWorkspace } from './components/ReaderWorkspace/ReaderWorkspace.js';
 import { ReviewCenterDrawer } from './components/Review/ReviewCenterDrawer.js';
 import { QuickSearchModal } from './components/Search/QuickSearchModal.js';
-import { StudioModal } from './components/Studio/StudioModal.js';
-import { SyncRelayModal } from './components/Sync/SyncRelayModal.js';
 import {
   isTauriRuntime,
   setDesktopAlwaysOnTop,
@@ -204,6 +202,7 @@ export default function App() {
     gradeReviewCard,
     dismissReviewCard,
     deleteReviewCard,
+    updateReviewCard,
     addReviewCardFromChat,
     launchApprenticeFromDocument,
     selectSession,
@@ -280,10 +279,14 @@ export default function App() {
   const dockTrackRef = useRef<HTMLDivElement | null>(null);
   const dockSwipeStartRef = useRef<{ x: number; y: number; activeIndex: number } | null>(null);
   const suppressDockClickRef = useRef(false);
-  const [syncModalOpen, setSyncModalOpen] = useState(false);
-  const [studioModalOpen, setStudioModalOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
+  const openSettings = (tab: SettingsTab = 'general') => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  };
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [reviewCenterOpen, setReviewCenterOpen] = useState(false);
+  const [chatArchivePickerOpen, setChatArchivePickerOpen] = useState(false);
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
   const [renamingSessionTitle, setRenamingSessionTitle] = useState('');
   const [sessionActionMenu, setSessionActionMenu] = useState<{
@@ -399,6 +402,7 @@ export default function App() {
   };
 
   useEffect(() => {
+    setChatArchivePickerOpen(false);
     if (!chatActionMenu) return;
     const handleMouseDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
@@ -409,7 +413,10 @@ export default function App() {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setChatActionMenu(null);
     };
-    const handleScroll = () => setChatActionMenu(null);
+    const handleScroll = (e: Event) => {
+      if (chatActionMenuRef.current?.contains(e.target as Node)) return;
+      setChatActionMenu(null);
+    };
     document.addEventListener('mousedown', handleMouseDown);
     document.addEventListener('keydown', handleKeyDown);
     window.addEventListener('scroll', handleScroll, true);
@@ -522,14 +529,6 @@ export default function App() {
     }
     if (resetModalOpen) {
       setResetModalOpen(false);
-      return true;
-    }
-    if (syncModalOpen) {
-      setSyncModalOpen(false);
-      return true;
-    }
-    if (studioModalOpen) {
-      setStudioModalOpen(false);
       return true;
     }
     if (reviewCenterOpen) {
@@ -694,7 +693,7 @@ export default function App() {
         setImportStatus(msg);
         setTimeout(() => setImportStatus(null), 3500);
         if (useAppStore.getState().syncConflicts.length > 0) {
-          setSyncModalOpen(true);
+          openSettings('sync');
         }
         // Complete two-way sync automatically when peer requests a reply snapshot
         if (env.kind === 'workspace_sync' && env.workspace?.requestReply) {
@@ -1063,8 +1062,8 @@ export default function App() {
                 return;
               }
               const rect = e.currentTarget.getBoundingClientRect();
-              const menuWidth = 148;
-              const menuHeight = 128;
+              const menuWidth = 168;
+              const menuHeight = 220;
               const left = Math.max(
                 70,
                 Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 12)
@@ -1299,7 +1298,11 @@ export default function App() {
               <Settings className="h-[18px] w-[18px]" strokeWidth={1.8} />
               <span
                 className={`absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-2 ring-white ${
-                  settings.mode === 'demo' ? 'bg-amber-500' : 'bg-emerald-600'
+                  syncConflicts.length > 0
+                    ? 'bg-amber-500 animate-pulse'
+                    : settings.mode === 'demo'
+                      ? 'bg-amber-500'
+                      : 'bg-emerald-600'
                 }`}
               />
             </button>
@@ -1518,32 +1521,6 @@ export default function App() {
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={() => setStudioModalOpen(true)}
-            title={t.studioTitle}
-            className="flex h-9 w-9 items-center justify-center rounded-xl text-[#6e6760] transition-all duration-200 hover:bg-[#e8e1da] hover:text-[#1c1917] active:scale-95 cursor-pointer"
-          >
-            <FileOutput className="h-[17px] w-[17px]" strokeWidth={1.75} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSyncModalOpen(true)}
-            title={t.syncTitle}
-            className="relative flex h-9 w-9 items-center justify-center rounded-xl text-[#6e6760] transition-all duration-200 hover:bg-[#e8e1da] hover:text-[#1c1917] active:scale-95 cursor-pointer"
-          >
-            <Wifi
-              className={`h-[17px] w-[17px] ${syncState.status === 'connected' ? 'text-teal-700' : ''}`}
-              strokeWidth={1.75}
-            />
-            {syncConflicts.length > 0 || syncOfflineQueue.length > 0 ? (
-              <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-amber-500" />
-            ) : syncState.status === 'connected' ? (
-              <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-emerald-500" />
-            ) : null}
-          </button>
-
           <div className="my-0.5 h-px w-6 bg-[#ded7cf]" />
 
           {isDesktop && (
@@ -1595,7 +1572,11 @@ export default function App() {
             <Settings className="h-4 w-4" />
             <span
               className={`absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#f3eeea] transition-colors duration-300 ${
-                settings.mode === 'demo' ? 'bg-amber-500' : 'bg-emerald-600'
+                syncConflicts.length > 0
+                  ? 'bg-amber-500 animate-pulse'
+                  : settings.mode === 'demo'
+                    ? 'bg-amber-500'
+                    : 'bg-emerald-600'
               }`}
             />
           </button>
@@ -1718,7 +1699,7 @@ export default function App() {
             onMouseEnter={openChatHistory}
             onMouseLeave={scheduleCloseChatHistory}
             style={{ top: chatActionMenu.top, left: chatActionMenu.left }}
-            className="animate-ea-fade-in fixed z-[45] hidden w-[148px] overflow-hidden rounded-xl border border-[#e7e0d9] bg-white py-1 shadow-xl md:block"
+            className="animate-ea-fade-in fixed z-[45] hidden w-[168px] overflow-hidden rounded-xl border border-[#e7e0d9] bg-white py-1 shadow-xl md:block"
           >
             <button
               type="button"
@@ -1745,6 +1726,81 @@ export default function App() {
               <Pencil className="h-3.5 w-3.5 text-[#57534e]" />
               <span>{t.mobileRenameChat}</span>
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                const md = exportConversationToMarkdown(menuConv, lang);
+                const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                const safeName = (menuConv.title || 'conversation').replace(/[\\/:*?"<>|]/g, '_');
+                a.href = url;
+                a.download = `${safeName}.md`;
+                a.click();
+                window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                setChatActionMenu(null);
+              }}
+              className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-[#1c1917] transition-colors hover:bg-[#f5f0eb] cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5 text-[#57534e]" />
+              <span>{t.homeExportMd}</span>
+            </button>
+            {courses.length > 0 && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (courses.length === 1) {
+                      const target = courses[0];
+                      const md = exportConversationToMarkdown(menuConv, lang);
+                      void addQuickNoteCapture({
+                        courseId: target.id,
+                        title: menuConv.title,
+                        extractedMarkdown: md,
+                      });
+                      setImportStatus(t.homeArchivedToast(target.name));
+                      window.setTimeout(() => setImportStatus(null), 2600);
+                      setChatActionMenu(null);
+                    } else {
+                      setChatArchivePickerOpen((v) => !v);
+                    }
+                  }}
+                  className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-[#1c1917] transition-colors hover:bg-[#f5f0eb] cursor-pointer"
+                >
+                  <BookmarkPlus className="h-3.5 w-3.5 text-[#57534e]" />
+                  <span className="truncate">{t.homeArchiveCourse}</span>
+                </button>
+                {chatArchivePickerOpen && courses.length > 1 && (
+                  <div className="max-h-36 overflow-y-auto border-t border-[#efeae4] bg-[#fcfaf7] py-1">
+                    {courses.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          const md = exportConversationToMarkdown(menuConv, lang);
+                          void addQuickNoteCapture({
+                            courseId: c.id,
+                            title: menuConv.title,
+                            extractedMarkdown: md,
+                          });
+                          setImportStatus(t.homeArchivedToast(c.name));
+                          window.setTimeout(() => setImportStatus(null), 2600);
+                          setChatArchivePickerOpen(false);
+                          setChatActionMenu(null);
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11px] font-medium text-[#44403c] transition-colors hover:bg-[#f5f0eb] cursor-pointer"
+                      >
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: c.accentColor }}
+                        />
+                        <span className="truncate">{c.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             <div className="my-1 h-px bg-[#efeae4]" />
             <button
               type="button"
@@ -1869,6 +1925,10 @@ export default function App() {
                 <HomeChat
                   messages={homeMessages}
                   courses={courses}
+                  documents={documents}
+                  activeConversationTitle={
+                    homeConversations.find((c) => c.id === activeHomeConversationId)?.title
+                  }
                   reviewCards={reviewCards}
                   dismissedReviewIds={dismissedReviewIds}
                   isRouting={Boolean(
@@ -2047,6 +2107,26 @@ export default function App() {
               }
             }}
             onOpenSession={selectSession}
+            onCapturePdfRegion={async ({
+              courseId,
+              documentId,
+              location,
+              imageDataUrl,
+              launchApprentice,
+            }) => {
+              const docName = documents.find((d) => d.id === documentId)?.fileName ?? 'PDF';
+              const cap = await captureBoardImage({
+                courseId,
+                imageDataUrl,
+                fileName: `${docName} (${location}).png`,
+                kind: 'problem_photo',
+                linkedDocLocation: location,
+                openInspector: !launchApprentice,
+              });
+              if (launchApprentice && cap?.id) {
+                await launchApprenticeFromCapture(cap.id);
+              }
+            }}
           />
         )}
 
@@ -2738,7 +2818,6 @@ export default function App() {
                   sessions={sessions}
                   conversations={homeConversations}
                   isAnalyzingCapture={isAnalyzingCapture}
-                  syncConnected={syncState.status === 'connected'}
                   dueReviewCount={dueReviewCount}
                   mobileKeyboardOpen={isMobileViewport && mobileKeyboardOpen}
                   onOpenCourses={() => setActiveView('courses')}
@@ -2757,8 +2836,6 @@ export default function App() {
                       openInspector: true,
                     });
                   }}
-                  onOpenSync={() => setSyncModalOpen(true)}
-                  onOpenStudio={() => setStudioModalOpen(true)}
                 />
               )}
             </div>
@@ -2967,6 +3044,8 @@ export default function App() {
 
       <SettingsModal
         open={settingsOpen}
+        activeTab={settingsTab}
+        onTabChange={setSettingsTab}
         settings={settings}
         onClose={() => setSettingsOpen(false)}
         onSave={updateSettings}
@@ -2974,6 +3053,30 @@ export default function App() {
         onLoadStorageBreakdown={getStorageBreakdown}
         onExportWorkspace={exportFullWorkspaceJson}
         onImportWorkspace={importFullWorkspaceJson}
+        courses={courses}
+        activeCourseId={activeCourseId}
+        documents={documents}
+        annotations={annotations}
+        captures={captures}
+        sessions={sessions}
+        reviewCards={reviewCards}
+        conversations={homeConversations}
+        artifacts={artifacts}
+        onSelectCourse={selectCourse}
+        onOpenSession={selectSession}
+        onSaveArtifact={saveStudioArtifact}
+        onPolishArtifact={polishStudioArtifact}
+        syncClient={syncClientRef.current!}
+        syncState={syncState}
+        currentHandoff={currentHandoff}
+        latestCapture={captures[0] ?? null}
+        activeSession={activeSession}
+        syncOfflineQueue={syncOfflineQueue}
+        syncConflicts={syncConflicts}
+        buildWorkspaceSnapshot={buildWorkspaceSnapshot}
+        onQueueSyncEnvelope={queueSyncEnvelope}
+        onSetSyncOfflineQueue={setSyncOfflineQueue}
+        onResolveSyncConflict={resolveSyncConflict}
       />
 
       <ReviewCenterDrawer
@@ -2983,6 +3086,10 @@ export default function App() {
         onClose={() => setReviewCenterOpen(false)}
         onGradeCard={gradeReviewCard}
         onDeleteCard={deleteReviewCard}
+        onAddCard={async (params) => {
+          await addReviewCardFromChat(params);
+        }}
+        onUpdateCard={updateReviewCard}
         onReviewWithApprentice={(courseId, prompt) => {
           void createFreeTalkSession({
             courseId,
@@ -2999,36 +3106,6 @@ export default function App() {
         onLaunchApprentice={async (captureId) => {
           await launchApprenticeFromCapture(captureId);
         }}
-      />
-
-      <SyncRelayModal
-        open={syncModalOpen}
-        syncClient={syncClientRef.current!}
-        syncState={syncState}
-        currentHandoff={currentHandoff}
-        latestCapture={captures[0] ?? null}
-        activeSession={activeSession}
-        offlineQueue={syncOfflineQueue}
-        conflicts={syncConflicts}
-        buildWorkspaceSnapshot={buildWorkspaceSnapshot}
-        onClose={() => setSyncModalOpen(false)}
-        onQueueEnvelope={queueSyncEnvelope}
-        onSetOfflineQueue={setSyncOfflineQueue}
-        onResolveConflict={resolveSyncConflict}
-      />
-
-      <StudioModal
-        open={studioModalOpen}
-        courses={courses}
-        activeCourseId={activeCourseId}
-        documents={documents}
-        annotations={annotations}
-        captures={captures}
-        sessions={sessions}
-        artifacts={artifacts}
-        onClose={() => setStudioModalOpen(false)}
-        onSaveArtifact={saveStudioArtifact}
-        onPolishArtifact={polishStudioArtifact}
       />
 
       <QuickSearchModal

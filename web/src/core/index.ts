@@ -18,4 +18,5 @@ export * from './study/mqttWs.js';
 export * from './study/p2pSync.js';
 export * from './study/studio.js';
 export * from './study/courseExam.js';
+export * from './study/analytics.js';
 export * from './privacy/redact.js';
