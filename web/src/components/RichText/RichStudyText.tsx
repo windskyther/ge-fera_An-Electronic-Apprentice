@@ -9,16 +9,62 @@ interface RichStudyTextProps {
   content: string;
   className?: string;
   compact?: boolean;
+  highlightQuery?: string;
+}
+
+function highlightTextNodes(text: string, query: string, keyPrefix: string): React.ReactNode {
+  if (!query || !text) return text;
+  const lowerText = text.toLowerCase();
+  const lowerQuery = query.toLowerCase();
+  if (!lowerText.includes(lowerQuery)) return text;
+
+  const nodes: React.ReactNode[] = [];
+  let cursor = 0;
+  let hitIdx = lowerText.indexOf(lowerQuery, cursor);
+  while (hitIdx !== -1) {
+    if (hitIdx > cursor) {
+      nodes.push(text.slice(cursor, hitIdx));
+    }
+    nodes.push(
+      <mark
+        key={`${keyPrefix}_m_${hitIdx}`}
+        data-gf-search-hit="true"
+        className="gf-search-mark"
+      >
+        {text.slice(hitIdx, hitIdx + query.length)}
+      </mark>
+    );
+    cursor = hitIdx + query.length;
+    hitIdx = lowerText.indexOf(lowerQuery, cursor);
+  }
+  if (cursor < text.length) {
+    nodes.push(text.slice(cursor));
+  }
+  return nodes;
 }
 
 type BlockNode =
   | { type: 'code'; lang: string; code: string }
   | { type: 'math'; expr: string }
+  | { type: 'hr' }
   | { type: 'heading'; level: 1 | 2 | 3 | 4; text: string }
   | { type: 'blockquote'; lines: string[] }
+  | { type: 'task_list'; items: Array<{ checked: boolean; text: string }> }
   | { type: 'list'; ordered: boolean; items: string[] }
   | { type: 'table'; headers: string[]; rows: string[][] }
   | { type: 'paragraph'; text: string };
+
+/**
+ * Allows only safe http(s) and mailto URLs in rendered Markdown links.
+ */
+export function sanitizeMarkdownHref(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (/^(?:https?:\/\/|mailto:)/i.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
 
 function renderKatexHtml(expr: string, displayMode: boolean): string {
   try {
@@ -78,7 +124,15 @@ function tokenizeCodeLine(line: string): CodeToken[] {
   return tokens;
 }
 
-function CodeBlock({ lang, code }: { lang: string; code: string }) {
+function CodeBlock({
+  lang,
+  code,
+  highlightQuery = '',
+}: {
+  lang: string;
+  code: string;
+  highlightQuery?: string;
+}) {
   const [copied, setCopied] = useState(false);
   const { t } = useI18n();
 
@@ -114,10 +168,12 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
                 ? '\u00A0'
                 : tokens.map((tok, ti) =>
                     tok.type === 'plain' ? (
-                      <span key={ti}>{tok.value}</span>
+                      <span key={ti}>
+                        {highlightTextNodes(tok.value, highlightQuery, `cb_${idx}_${ti}`)}
+                      </span>
                     ) : (
                       <span key={ti} className={TOKEN_CLASS[tok.type]}>
-                        {tok.value}
+                        {highlightTextNodes(tok.value, highlightQuery, `cb_${idx}_${ti}`)}
                       </span>
                     )
                   )}
@@ -129,14 +185,60 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   );
 }
 
+function MathBlock({ expr }: { expr: string }) {
+  const [copied, setCopied] = useState(false);
+  const { t } = useI18n();
+  const cleanExpr = expr.trim();
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(cleanExpr);
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = cleanExpr;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        return;
+      }
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1600);
+  };
+
+  return (
+    <div className="group relative my-2 w-full min-w-0 max-w-full rounded-xl border border-[#ece6df] bg-[#fcfaf7]">
+      <div
+        className="w-full overflow-x-auto overscroll-x-contain px-3 py-2.5 text-center sm:px-4 sm:py-3"
+        dangerouslySetInnerHTML={{ __html: renderKatexHtml(expr, true) }}
+      />
+      <button
+        type="button"
+        onClick={() => void handleCopy()}
+        title={copied ? t.latexCopied : t.latexCopy}
+        aria-label={copied ? t.latexCopied : t.latexCopy}
+        className="gf-math-copy-btn absolute right-2 top-2 inline-flex items-center gap-1 rounded-md border border-[#e7e0d9] bg-white/90 px-1.5 py-0.5 text-[10px] font-medium text-[#6e6760] opacity-75 transition-opacity hover:border-[#1c1917] hover:text-[#1c1917] focus:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 cursor-pointer"
+      >
+        {copied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+        <span>{copied ? t.latexCopied : 'LaTeX'}</span>
+      </button>
+    </div>
+  );
+}
+
 /**
- * Renders inline Markdown + inline KaTeX math ($...$ / \(...\)) + inline code + bold/italic.
+ * Renders inline Markdown + inline KaTeX math ($...$ / \(...\)) + links + strikethrough + inline code + bold/italic.
  */
-function renderInlineNodes(text: string): React.ReactNode[] {
+function renderInlineNodes(text: string, highlightQuery = ''): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
-  // Order matters: display math $$..$$, inline code `..`, \(..\), $..$, **bold**, *italic*
+  // Order matters: display math $$..$$, inline code `..`, \(..\), $..$, [label](url), ~~del~~, **bold**, *italic*
   const tokenRegex =
-    /(\$\$[\s\S]+?\$\$|`[^`\n]+`|\\\([\s\S]+?\\\)|\$(?!\s)(?:\\.|[^$\n])+?(?<!\s)\$|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g;
+    /(\$\$[\s\S]+?\$\$|`[^`\n]+`|\\\([\s\S]+?\\\)|\$(?!\s)(?:\\.|[^$\n])+?(?<!\s)\$|\[[^\]\n]+\]\([^)\s\n]+\)|~~[^~\n]+~~|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g;
 
   let lastIdx = 0;
   let match: RegExpExecArray | null;
@@ -144,7 +246,7 @@ function renderInlineNodes(text: string): React.ReactNode[] {
 
   while ((match = tokenRegex.exec(text)) !== null) {
     if (match.index > lastIdx) {
-      nodes.push(text.slice(lastIdx, match.index));
+      nodes.push(highlightTextNodes(text.slice(lastIdx, match.index), highlightQuery, `pt_${keyCounter}`));
     }
     const raw = match[0];
     const key = `in_${keyCounter++}`;
@@ -154,6 +256,7 @@ function renderInlineNodes(text: string): React.ReactNode[] {
       nodes.push(
         <span
           key={key}
+          title={expr.trim()}
           className="my-1 block w-full max-w-full overflow-x-auto overscroll-x-contain py-1 text-center"
           dangerouslySetInnerHTML={{ __html: renderKatexHtml(expr, true) }}
         />
@@ -164,6 +267,7 @@ function renderInlineNodes(text: string): React.ReactNode[] {
       nodes.push(
         <span
           key={key}
+          title={expr.trim()}
           className={
             isLongInline
               ? 'inline-block max-w-full overflow-x-auto py-0.5 -my-0.5 align-middle'
@@ -182,6 +286,7 @@ function renderInlineNodes(text: string): React.ReactNode[] {
         nodes.push(
           <span
             key={key}
+            title={expr.trim()}
             className={
               isLongInline
                 ? 'inline-block max-w-full overflow-x-auto py-0.5 -my-0.5 align-middle'
@@ -197,30 +302,59 @@ function renderInlineNodes(text: string): React.ReactNode[] {
           key={key}
           className="rounded-md border border-[#e7e0d9] bg-[#f3eeea] px-1.5 py-0.5 font-mono text-[0.86em] text-[#9a3412]"
         >
-          {raw.slice(1, -1)}
+          {highlightTextNodes(raw.slice(1, -1), highlightQuery, `${key}_c`)}
         </code>
+      );
+    } else if (raw.startsWith('[') && raw.endsWith(')')) {
+      const linkMatch = /^\[([^\]\n]+)\]\(([^)\s\n]+)\)$/.exec(raw);
+      if (linkMatch) {
+        const label = linkMatch[1];
+        const safeHref = sanitizeMarkdownHref(linkMatch[2]);
+        if (safeHref) {
+          nodes.push(
+            <a
+              key={key}
+              href={safeHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-teal-700 underline decoration-teal-700/40 underline-offset-2 transition-colors hover:text-teal-900 hover:decoration-teal-700"
+            >
+              {renderInlineNodes(label, highlightQuery)}
+            </a>
+          );
+        } else {
+          nodes.push(highlightTextNodes(label, highlightQuery, `${key}_l`));
+        }
+      } else {
+        nodes.push(highlightTextNodes(raw, highlightQuery, `${key}_r`));
+      }
+    } else if (raw.startsWith('~~') && raw.endsWith('~~')) {
+      nodes.push(
+        <del key={key} className="text-[#78716c] line-through">
+          {renderInlineNodes(raw.slice(2, -2), highlightQuery)}
+        </del>
       );
     } else if (raw.startsWith('**') && raw.endsWith('**')) {
       nodes.push(
         <strong key={key} className="font-semibold text-[#1c1917]">
-          {renderInlineNodes(raw.slice(2, -2))}
+          {renderInlineNodes(raw.slice(2, -2), highlightQuery)}
         </strong>
       );
     } else if (raw.startsWith('*') && raw.endsWith('*')) {
       nodes.push(
         <em key={key} className="italic">
-          {renderInlineNodes(raw.slice(1, -1))}
+          {renderInlineNodes(raw.slice(1, -1), highlightQuery)}
         </em>
       );
     } else {
-      nodes.push(raw);
+      nodes.push(highlightTextNodes(raw, highlightQuery, `${key}_p`));
     }
 
     lastIdx = tokenRegex.lastIndex;
   }
 
   if (lastIdx < text.length) {
-    nodes.push(text.slice(lastIdx));
+    nodes.push(highlightTextNodes(text.slice(lastIdx), highlightQuery, 'tail'));
   }
   return nodes;
 }
@@ -290,6 +424,13 @@ function parseBlocks(markdown: string): BlockNode[] {
       continue;
     }
 
+    // Horizontal rule
+    if (/^(?:---+|\*\*\*+|___+)$/.test(trimmed)) {
+      blocks.push({ type: 'hr' });
+      i += 1;
+      continue;
+    }
+
     // Headings
     const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
     if (headingMatch) {
@@ -330,6 +471,20 @@ function parseBlocks(markdown: string): BlockNode[] {
       continue;
     }
 
+    // Task list (- [ ] / - [x])
+    const taskMatch = /^[-*+]\s+\[([ xX])\]\s+(.+)$/.exec(trimmed);
+    if (taskMatch) {
+      const items: Array<{ checked: boolean; text: string }> = [];
+      while (i < lines.length) {
+        const tm = /^[-*+]\s+\[([ xX])\]\s+(.+)$/.exec(lines[i].trim());
+        if (!tm) break;
+        items.push({ checked: tm[1].toLowerCase() === 'x', text: tm[2] });
+        i += 1;
+      }
+      blocks.push({ type: 'task_list', items });
+      continue;
+    }
+
     // Unordered or ordered list
     const ulMatch = /^[-*+]\s+(.+)$/.exec(trimmed);
     const olMatch = /^\d+[.)]\s+(.+)$/.exec(trimmed);
@@ -338,6 +493,7 @@ function parseBlocks(markdown: string): BlockNode[] {
       const items: string[] = [];
       while (i < lines.length) {
         const t = lines[i].trim();
+        if (!ordered && /^[-*+]\s+\[([ xX])\]\s+(.+)$/.test(t)) break;
         const m = ordered ? /^\d+[.)]\s+(.+)$/.exec(t) : /^[-*+]\s+(.+)$/.exec(t);
         if (!m) break;
         items.push(m[1]);
@@ -357,6 +513,7 @@ function parseBlocks(markdown: string): BlockNode[] {
         nextTrim.startsWith('```') ||
         nextTrim.startsWith('$$') ||
         nextTrim.startsWith('\\[') ||
+        /^(?:---+|\*\*\*+|___+)$/.test(nextTrim) ||
         /^#{1,4}\s+/.test(nextTrim) ||
         nextTrim.startsWith('>') ||
         /^[-*+]\s+/.test(nextTrim) ||
@@ -377,8 +534,10 @@ export const RichStudyText = memo(function RichStudyText({
   content,
   className = '',
   compact = false,
+  highlightQuery,
 }: RichStudyTextProps) {
   const blocks = useMemo(() => parseBlocks(content), [content]);
+  const cleanHighlight = highlightQuery?.trim() ?? '';
 
   return (
     <div className={`min-w-0 w-full max-w-full break-words ${compact ? 'space-y-1.5' : 'space-y-2.5'} ${className}`}>
@@ -388,15 +547,42 @@ export const RichStudyText = memo(function RichStudyText({
             if (block.lang.trim().toLowerCase() === 'mermaid') {
               return <MermaidBlock key={idx} code={block.code} />;
             }
-            return <CodeBlock key={idx} lang={block.lang} code={block.code} />;
+            return (
+              <CodeBlock
+                key={idx}
+                lang={block.lang}
+                code={block.code}
+                highlightQuery={cleanHighlight}
+              />
+            );
 
           case 'math':
+            return <MathBlock key={idx} expr={block.expr} />;
+
+          case 'hr':
+            return <hr key={idx} className="my-2.5 border-0 border-t border-[#e7e0d9]" />;
+
+          case 'task_list':
             return (
-              <div
-                key={idx}
-                className="my-2 w-full min-w-0 max-w-full overflow-x-auto overscroll-x-contain rounded-xl border border-[#ece6df] bg-[#fcfaf7] px-3 py-2.5 text-center sm:px-4 sm:py-3"
-                dangerouslySetInnerHTML={{ __html: renderKatexHtml(block.expr, true) }}
-              />
+              <ul key={idx} className="space-y-1.5 pl-0.5 leading-relaxed">
+                {block.items.map((item, ii) => (
+                  <li key={ii} className="flex items-start gap-2">
+                    <span
+                      aria-hidden="true"
+                      className={`mt-1 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
+                        item.checked
+                          ? 'border-emerald-600 bg-emerald-600 text-white'
+                          : 'border-[#cfc6bd] bg-white'
+                      }`}
+                    >
+                      {item.checked && <Check className="h-2.5 w-2.5" strokeWidth={3} />}
+                    </span>
+                    <span className={item.checked ? 'text-[#78716c] line-through' : ''}>
+                      {renderInlineNodes(item.text, cleanHighlight)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
             );
 
           case 'heading': {
@@ -408,7 +594,7 @@ export const RichStudyText = memo(function RichStudyText({
                   : 'text-[14px] font-semibold text-[#292524] pt-1';
             return (
               <div key={idx} className={sizeClass}>
-                {renderInlineNodes(block.text)}
+                {renderInlineNodes(block.text, cleanHighlight)}
               </div>
             );
           }
@@ -421,7 +607,7 @@ export const RichStudyText = memo(function RichStudyText({
               >
                 {block.lines.map((l, li) => (
                   <p key={li} className={li > 0 ? 'mt-1' : ''}>
-                    {renderInlineNodes(l)}
+                    {renderInlineNodes(l, cleanHighlight)}
                   </p>
                 ))}
               </blockquote>
@@ -437,7 +623,7 @@ export const RichStudyText = memo(function RichStudyText({
                 }`}
               >
                 {block.items.map((item, ii) => (
-                  <li key={ii}>{renderInlineNodes(item)}</li>
+                  <li key={ii}>{renderInlineNodes(item, cleanHighlight)}</li>
                 ))}
               </Tag>
             );
@@ -454,7 +640,7 @@ export const RichStudyText = memo(function RichStudyText({
                     <tr className="border-b border-[#e7e0d9] bg-[#f7f3ee]">
                       {block.headers.map((h, hi) => (
                         <th key={hi} className="px-3 py-2 font-semibold text-[#1c1917]">
-                          {renderInlineNodes(h)}
+                          {renderInlineNodes(h, cleanHighlight)}
                         </th>
                       ))}
                     </tr>
@@ -464,7 +650,7 @@ export const RichStudyText = memo(function RichStudyText({
                       <tr key={ri} className="border-b border-[#f0eae4] last:border-b-0">
                         {row.map((cell, ci) => (
                           <td key={ci} className="px-3 py-2 text-[#44403c]">
-                            {renderInlineNodes(cell)}
+                            {renderInlineNodes(cell, cleanHighlight)}
                           </td>
                         ))}
                       </tr>
@@ -477,7 +663,7 @@ export const RichStudyText = memo(function RichStudyText({
           case 'paragraph':
             return (
               <p key={idx} className="whitespace-pre-wrap leading-relaxed">
-                {renderInlineNodes(block.text)}
+                {renderInlineNodes(block.text, cleanHighlight)}
               </p>
             );
         }

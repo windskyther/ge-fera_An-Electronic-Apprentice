@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   ArrowLeft,
@@ -48,7 +48,9 @@ import {
 import { useI18n } from '../../i18n/index.js';
 import type { StudySession } from '../../store/db.js';
 import { RichStudyText } from '../RichText/RichStudyText.js';
-import { SketchPadModal } from '../Sketch/SketchPadModal.js';
+const SketchPadModal = lazy(() =>
+  import('../Sketch/SketchPadModal.js').then((m) => ({ default: m.SketchPadModal }))
+);
 
 interface ReaderWorkspaceProps {
   courses: Course[];
@@ -2282,50 +2284,54 @@ export function ReaderWorkspace({
         </aside>
       </div>
 
-      <SketchPadModal
-        open={sketchOpen}
-        courseName={activeCourse.name}
-        documentTitle={activeDoc.fileName}
-        isChecking={isCheckingSketch}
-        isLaunchingApprentice={isLaunchingApprentice}
-        onClose={() => setSketchOpen(false)}
-        onCheckSketch={({ imageDataUrl, helpLevel: level, userNote }) =>
-          onCheckSketch({
-            courseId: activeCourse.id,
-            documentId: activeDoc.id,
-            imageDataUrl,
-            helpLevel: level,
-            userNote,
-          })
-        }
-        onSaveSketch={async ({ imageDataUrl, userNote, diagnosis, launchApprentice }) => {
-          const baseName = activeDoc.fileName.replace(/\.(pdf|docx|txt|md)$/i, '');
-          const loc =
-            activeDoc.fileType === 'pdf'
-              ? lang === 'en'
-                ? `Page ${pdfPage}`
-                : `第 ${pdfPage} 页`
-              : activeDoc.fileName;
-          const markdownParts: string[] = [];
-          if (userNote) markdownParts.push(userNote);
-          if (diagnosis?.contentMarkdown) markdownParts.push(diagnosis.contentMarkdown);
-          if (markdownParts.length === 0) {
-            markdownParts.push(
-              lang === 'en'
-                ? `Handwritten derivation sketch for ${baseName} (${loc}).`
-                : `「${baseName}」手写推导草稿（${loc}）。`
-            );
-          }
-          await onSaveSketchCapture({
-            courseId: activeCourse.id,
-            title: `${baseName} · ${t.sketchOpenBtn}`,
-            extractedMarkdown: markdownParts.join('\n\n'),
-            linkedDocLocation: `${activeDoc.fileName} · ${loc}`,
-            mediaDataUrl: imageDataUrl,
-            launchApprentice,
-          });
-        }}
-      />
+      {sketchOpen && (
+        <Suspense fallback={null}>
+          <SketchPadModal
+            open={sketchOpen}
+            courseName={activeCourse.name}
+            documentTitle={activeDoc.fileName}
+            isChecking={isCheckingSketch}
+            isLaunchingApprentice={isLaunchingApprentice}
+            onClose={() => setSketchOpen(false)}
+            onCheckSketch={({ imageDataUrl, helpLevel: level, userNote }) =>
+              onCheckSketch({
+                courseId: activeCourse.id,
+                documentId: activeDoc.id,
+                imageDataUrl,
+                helpLevel: level,
+                userNote,
+              })
+            }
+            onSaveSketch={async ({ imageDataUrl, userNote, diagnosis, launchApprentice }) => {
+              const baseName = activeDoc.fileName.replace(/\.(pdf|docx|txt|md)$/i, '');
+              const loc =
+                activeDoc.fileType === 'pdf'
+                  ? lang === 'en'
+                    ? `Page ${pdfPage}`
+                    : `第 ${pdfPage} 页`
+                  : activeDoc.fileName;
+              const markdownParts: string[] = [];
+              if (userNote) markdownParts.push(userNote);
+              if (diagnosis?.contentMarkdown) markdownParts.push(diagnosis.contentMarkdown);
+              if (markdownParts.length === 0) {
+                markdownParts.push(
+                  lang === 'en'
+                    ? `Handwritten derivation sketch for ${baseName} (${loc}).`
+                    : `「${baseName}」手写推导草稿（${loc}）。`
+                );
+              }
+              await onSaveSketchCapture({
+                courseId: activeCourse.id,
+                title: `${baseName} · ${t.sketchOpenBtn}`,
+                extractedMarkdown: markdownParts.join('\n\n'),
+                linkedDocLocation: `${activeDoc.fileName} · ${loc}`,
+                mediaDataUrl: imageDataUrl,
+                launchApprentice,
+              });
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

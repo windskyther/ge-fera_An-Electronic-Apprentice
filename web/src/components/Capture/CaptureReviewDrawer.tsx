@@ -17,6 +17,11 @@ import { RichStudyText } from '../RichText/RichStudyText.js';
 
 interface CaptureReviewDrawerProps {
   capture: StudyCapture | null;
+  streamingCapture?: {
+    title: string;
+    mediaDataUrl?: string;
+    markdown: string;
+  } | null;
   isLaunchingApprentice?: boolean;
   onClose: () => void;
   onUpdate: (
@@ -30,6 +35,7 @@ interface CaptureReviewDrawerProps {
 
 export function CaptureReviewDrawer({
   capture,
+  streamingCapture = null,
   isLaunchingApprentice = false,
   onClose,
   onUpdate,
@@ -106,6 +112,54 @@ export function CaptureReviewDrawer({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [renderedCapture, requestClose]);
+
+  if (!renderedCapture && streamingCapture) {
+    return (
+      <div className="animate-ea-fade-in fixed inset-0 z-50 flex justify-end bg-[#1c1917]/25 backdrop-blur-[1px]">
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="animate-gf-drawer-right flex h-full w-full max-w-xl flex-col border-l border-[#e7e0d9] bg-[#faf6f2] shadow-2xl"
+        >
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#e7e0d9] bg-white px-5 py-3.5">
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <span className="truncate text-sm font-semibold text-[#1c1917]">
+                {streamingCapture.title}
+              </span>
+              <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-teal-50 border border-teal-200/80 px-2.5 py-0.5 text-[11px] font-medium text-teal-800">
+                <Loader2 className="h-3 w-3 animate-spin" />
+                {t.captureStreamingBadge}
+              </span>
+            </div>
+          </div>
+          <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+            {streamingCapture.mediaDataUrl && (
+              <div className="overflow-hidden rounded-2xl border border-[#e7e0d9] bg-[#1c1917]/5">
+                <img
+                  src={streamingCapture.mediaDataUrl}
+                  alt={streamingCapture.title}
+                  className="block h-56 w-full object-contain"
+                />
+              </div>
+            )}
+            <div className="rounded-2xl border border-[#e7e0d9] bg-white p-4 copilot-card-shadow">
+              {streamingCapture.markdown ? (
+                <div className="space-y-1.5">
+                  <RichStudyText content={streamingCapture.markdown} compact />
+                  <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#1c1917]/60 animate-pulse" />
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5 py-3">
+                  <span className="ea-dot-1 h-1.5 w-1.5 rounded-full bg-[#1c1917]" />
+                  <span className="ea-dot-2 h-1.5 w-1.5 rounded-full bg-[#1c1917]" />
+                  <span className="ea-dot-3 h-1.5 w-1.5 rounded-full bg-[#1c1917]" />
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (!renderedCapture) return null;
 

@@ -72,7 +72,7 @@ export type SketchCheckResult = z.infer<typeof SketchCheckResultSchema>;
 export interface BoardCaptureRequest {
   imageDataUrl: string;
   fileName?: string;
-  courseName: string;
+  courseName?: string;
   kind: Extract<CaptureKind, 'board_photo' | 'problem_photo' | 'sketch'>;
   hintText?: string;
   language?: 'zh' | 'en';
@@ -105,12 +105,13 @@ export function buildBoardCaptureMessages(req: BoardCaptureRequest): ChatMessage
 关键原则（可检查、可修正）：
 1. 忠实转录，不要凭空捏造图里没有的步骤。
 2. 对图片中**模糊、反光、遮挡、容易误识的符号**（如上下标、正负号、$\\theta/0$、$l/1$、边界条件），务必在 \`uncertainDetails\` 中如实列出 \`snippet\`（必须与 extractedMarkdown 中的原文子串一致）、\`reason\` 和候选 \`suggestion\`，交由学生核对确认。
-3. 输出语言：${isEn ? 'Write title, explanation, reason, and selfCheckPrompt in concise English.' : '使用简洁准确的中文。'}
+3. 忠实识别图片实际呈现的学科与内容，绝不要强行套用无关的课程背景。
+4. 输出语言：${isEn ? 'Write title, explanation, reason, and selfCheckPrompt in concise English.' : '使用简洁准确的中文。'}
 
-严格输出合法 JSON：
+严格输出合法 JSON（务必把 "extractedMarkdown" 放在第一个字段）：
 {
-  "title": "简短标题（<= 20字）",
   "extractedMarkdown": "结构化 Markdown 与 LaTeX 正文",
+  "title": "简短标题（<= 20字）",
   "uncertainDetails": [
     { "snippet": "正文里疑似不确定的精确片段", "reason": "为何存疑（如字迹反光/上下标模糊）", "suggestion": "候选修正写法（可选）" }
   ],
@@ -122,11 +123,15 @@ export function buildBoardCaptureMessages(req: BoardCaptureRequest): ChatMessage
       content: [
         {
           type: 'text',
-          text: `语言：${isEn ? 'en' : 'zh'}
-课程：${req.courseName}
-类型：${req.kind}
-文件名：${req.fileName || 'capture.png'}
-${req.hintText ? `学生补充：${req.hintText}` : ''}`,
+          text: [
+            `语言：${isEn ? 'en' : 'zh'}`,
+            req.courseName?.trim() ? `课程：${req.courseName.trim()}` : null,
+            `类型：${req.kind}`,
+            `文件名：${req.fileName || 'capture.png'}`,
+            req.hintText ? `学生补充：${req.hintText}` : null,
+          ]
+            .filter(Boolean)
+            .join('\n'),
         },
         {
           type: 'image_url',
@@ -205,10 +210,17 @@ export class CaptureEngine {
     this.llm = llm;
   }
 
-  async analyzeBoardImage(req: BoardCaptureRequest): Promise<BoardCaptureAnalysis> {
+  async analyzeBoardImage(
+    req: BoardCaptureRequest,
+    options?: { onStreamMarkdown?: (partial: string) => void; signal?: AbortSignal }
+  ): Promise<BoardCaptureAnalysis> {
     const messages = buildBoardCaptureMessages(req);
     return this.llm.completeJson(messages, BoardCaptureAnalysisSchema, {
       temperature: 0.15,
+      maxRetries: 1,
+      streamField: options?.onStreamMarkdown ? 'extractedMarkdown' : undefined,
+      onStreamText: options?.onStreamMarkdown,
+      signal: options?.signal,
     });
   }
 

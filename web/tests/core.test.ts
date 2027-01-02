@@ -18,7 +18,9 @@ import {
   applyNativeWebSearchParams,
   applyUncertainSpanFix,
   buildApprenticeTeachMessages,
+  buildBoardCaptureMessages,
   buildCourseCompositeBrain,
+  buildHomeImageChatMessages,
   buildHomeRouterMessages,
   buildStudyMaterialDigest,
   buildTraceableStudioArtifact,
@@ -62,6 +64,9 @@ import {
   normalizeSearchQuery,
   parseBingRssItems,
   parseDocxArrayBuffer,
+  parseReviewCardsFromCsv,
+  parseTrailingCourseSuggestion,
+  stripTrailingCourseSuggestion,
   performWebSearch,
   redactSensitiveText,
   resolveCaptureConflict,
@@ -2369,5 +2374,165 @@ describe('ge-fēra cross-course knowledge search, SM-2 review, and reader assist
     expect(summary.recentBreakthroughs).toHaveLength(1);
     expect(summary.recentBreakthroughs[0].prevScore).toBe(40);
     expect(summary.recentBreakthroughs[0].nextScore).toBe(92);
+  });
+
+  it('round-trips Anki CSV and parses Anki TSV exports cleanly', () => {
+    const courses = [{ id: 'c_math', name: '高等数学 A' }];
+    const card = createReviewCard({
+      courseId: 'c_math',
+      sourceType: 'annotation',
+      sourceId: 'a1',
+      frontPrompt: '什么是"泰勒展开", 何时收敛?\n写出余项',
+      backReference: '在收敛域内\n包含皮亚诺余项',
+      now: 1000,
+    });
+    const csv = exportReviewCardsToAnkiCsv([card], courses);
+    const parsed = parseReviewCardsFromCsv(csv);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].frontPrompt).toBe('什么是"泰勒展开", 何时收敛?\n写出余项');
+    expect(parsed[0].backReference).toBe('在收敛域内\n包含皮亚诺余项');
+    expect(parsed[0].courseHint).toBe('高等数学 A');
+
+    const tsv = '#separator:tab\n#html:true\nFront\tBack\tTags\nLimit\tL = 1\tge-fera Calculus_II\n';
+    const parsedTsv = parseReviewCardsFromCsv(tsv);
+    expect(parsedTsv).toHaveLength(1);
+    expect(parsedTsv[0]).toEqual({
+      frontPrompt: 'Limit',
+      backReference: 'L = 1',
+      courseHint: 'Calculus II',
+    });
+  });
+
+  it('sanitizes markdown link schemes strictly', async () => {
+    const { sanitizeMarkdownHref } = await import('../src/components/RichText/RichStudyText.js');
+    expect(sanitizeMarkdownHref('https://example.com/docs')).toBe('https://example.com/docs');
+    expect(sanitizeMarkdownHref('http://localhost:8080')).toBe('http://localhost:8080');
+    expect(sanitizeMarkdownHref('mailto:test@example.com')).toBe('mailto:test@example.com');
+    expect(sanitizeMarkdownHref('javascript:alert(1)')).toBeNull();
+    expect(sanitizeMarkdownHref('data:text/html,<script>alert(1)</script>')).toBeNull();
+    expect(sanitizeMarkdownHref('   ')).toBeNull();
+  }, 15000);
+
+  it('builds isolated multimodal image chat messages without forcing unrelated courses', () => {
+    const msgs = buildHomeImageChatMessages({
+      userText: '帮我讲解这张 RISC-V 流水线示意图',
+      images: [{ fileName: 'riscv.png', dataUrl: 'data:image/png;base64,AAAA' }],
+      language: 'zh',
+      answerStyle: 'feynman',
+    });
+    expect(msgs[0].role).toBe('system');
+    expect(String(msgs[0].content)).toContain('严禁强行关联');
+    expect(String(msgs[0].content)).toContain('费曼通俗');
+    expect(Array.isArray(msgs[1].content)).toBe(true);
+    const parts = msgs[1].content as Array<{ type: string; text?: string; image_url?: { url: string } }>;
+    expect(parts.some((p) => p.type === 'image_url' && p.image_url?.url === 'data:image/png;base64,AAAA')).toBe(true);
+    expect(parts[0].text).not.toContain('游戏数值设计');
+
+    const capMsgs = buildBoardCaptureMessages({
+      imageDataUrl: 'data:image/png;base64,BBBB',
+      kind: 'board_photo',
+      language: 'zh',
+    });
+    const capUserText = (capMsgs[1].content as Array<{ type: string; text?: string }>)[0].text ?? '';
+    expect(capUserText).not.toContain('课程：');
+  });
+
+  it('streams plain text via completeText, routes visionModel, strips <think>, and fails fast on text-only 400', async () => {
+    const capturedBodies: Array<Record<string, unknown>> = [];
+    const mockStreamFetch: typeof fetch = async (_input, init) => {
+      capturedBodies.push(JSON.parse(String(init?.body ?? '{}')));
+      const sse = [
+        'data: {"choices":[{"delta":{"content":"<think>thinking</think>RISC-V "}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"五级流水线"}}]}\n\n',
+        'data: [DONE]\n\n',
+      ].join('');
+      return new Response(sse, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    };
+    const client = new OpenAICompatibleClient({
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'sk-test',
+      model: 'text-only',
+      visionModel: 'qwen-vl-max',
+      fetchImpl: mockStreamFetch,
+    });
+    const partials: string[] = [];
+    const finalText = await client.completeText(
+      buildHomeImageChatMessages({
+        userText: '讲解图面',
+        images: [{ fileName: 'rv.png', dataUrl: 'data:image/png;base64,CCCC' }],
+      }),
+      { onStreamText: (p) => partials.push(p) }
+    );
+    expect(capturedBodies[0].model).toBe('qwen-vl-max');
+    expect(capturedBodies[0].response_format).toBeUndefined();
+    expect(capturedBodies[0].stream).toBe(true);
+    expect(partials.some((p) => p.includes('RISC-V'))).toBe(true);
+    expect(finalText).toBe('RISC-V 五级流水线');
+
+    let calls = 0;
+    const mockBadVisionFetch: typeof fetch = async () => {
+      calls += 1;
+      return new Response('{"error":{"message":"image_url is not supported by this model"}}', {
+        status: 400,
+      });
+    };
+    const textOnlyClient = new OpenAICompatibleClient({
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'sk-test',
+      model: 'deepseek-chat',
+      fetchImpl: mockBadVisionFetch,
+    });
+    await expect(
+      textOnlyClient.completeText(
+        buildHomeImageChatMessages({
+          userText: '讲解',
+          images: [{ fileName: 'rv.png', dataUrl: 'data:image/png;base64,DDDD' }],
+        })
+      )
+    ).rejects.toThrow(/不支持识图/);
+    expect(calls).toBe(1);
+  });
+
+  it('strips partial trailing course suggestions during streaming and parses complete marker cleanly', () => {
+    expect(stripTrailingCourseSuggestion('RISC-V 五级流水线说明\n<!--GF_SUGGEST_')).toBe('RISC-V 五级流水线说明');
+    expect(
+      stripTrailingCourseSuggestion(
+        '正文讲解\n<!--GF_SUGGEST_COURSE:{"name":"计算机组成","category":"stem"}'
+      )
+    ).toBe('正文讲解');
+    expect(stripTrailingCourseSuggestion('普通 <!-- 备注 --> 保留')).toBe('普通 <!-- 备注 --> 保留');
+
+    const parsed = parseTrailingCourseSuggestion(
+      '讲解完毕。\n<!--GF_SUGGEST_COURSE:{"name":"计算机组成 · RISC-V","category":"stem"}-->'
+    );
+    expect(parsed.cleanText).toBe('讲解完毕。');
+    expect(parsed.suggestedCourse).toEqual({
+      name: '计算机组成 · RISC-V',
+      category: 'stem',
+      description: undefined,
+    });
+
+    expect(parseTrailingCourseSuggestion('没有建议标记').suggestedCourse).toBeNull();
+    expect(
+      parseTrailingCourseSuggestion('坏数据\n<!--GF_SUGGEST_COURSE:{bad json}-->').suggestedCourse
+    ).toBeNull();
+  });
+
+  it('streams extractedMarkdown incrementally in CaptureEngine.analyzeBoardImage', async () => {
+    const partials: string[] = [];
+    const engine = new CaptureEngine(new DemoSimulatorClient());
+    const result = await engine.analyzeBoardImage(
+      {
+        imageDataUrl: 'data:image/png;base64,FFFF',
+        kind: 'board_photo',
+        language: 'zh',
+      },
+      { onStreamMarkdown: (p) => partials.push(p) }
+    );
+    expect(partials.length).toBeGreaterThan(1);
+    expect(partials[partials.length - 1]).toBe(result.extractedMarkdown);
   });
 });

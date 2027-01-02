@@ -12,6 +12,45 @@ export function isSupportedImageFile(file: File): boolean {
 }
 
 /**
+ * Extracts pasted screenshot/image files from a clipboard DataTransfer event
+ * and gives anonymous clipboard blobs a readable timestamped filename.
+ */
+export function extractClipboardImages(data: DataTransfer | null): File[] {
+  if (!data) return [];
+  const rawFiles: File[] = [];
+  for (const item of Array.from(data.items ?? [])) {
+    if (item.kind !== 'file') continue;
+    const f = item.getAsFile();
+    if (!f) continue;
+    if (item.type.startsWith('image/') || isSupportedImageFile(f)) {
+      rawFiles.push(f);
+    }
+  }
+  if (rawFiles.length === 0) {
+    for (const f of Array.from(data.files ?? [])) {
+      if (isSupportedImageFile(f)) rawFiles.push(f);
+    }
+  }
+  if (rawFiles.length === 0) return [];
+  const d = new Date();
+  const stamp = `${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(
+    2,
+    '0'
+  )}${String(d.getSeconds()).padStart(2, '0')}`;
+  return rawFiles.map((file, idx) => {
+    const trimmedName = (file.name || '').trim();
+    if (!trimmedName || trimmedName === 'image.png' || trimmedName === 'blob') {
+      const ext = file.type === 'image/jpeg' ? 'jpg' : file.type === 'image/webp' ? 'webp' : 'png';
+      const suffix = rawFiles.length > 1 ? `-${idx + 1}` : '';
+      return new File([file], `screenshot-${stamp}${suffix}.${ext}`, {
+        type: file.type || 'image/png',
+      });
+    }
+    return file;
+  });
+}
+
+/**
  * Downscales large phone camera board photos locally via Canvas so IndexedDB storage
  * remains lightweight and multimodal VLM uploads stay fast and crisp.
  */

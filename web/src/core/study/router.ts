@@ -22,14 +22,21 @@ export interface HomeResolvedContext {
   excerpts: string[];
 }
 
+export interface HomeSuggestedCourse {
+  name: string;
+  category: CourseCategory;
+  description?: string;
+}
+
 export interface HomeRouteActionBadge {
-  target: Exclude<HomeRouteTarget, 'none'> | 'capture';
+  target: Exclude<HomeRouteTarget, 'none'> | 'capture' | 'create_course';
   label: string;
   courseId?: string;
   documentId?: string;
   captureId?: string;
   location?: string | null;
   sessionId?: string;
+  suggestedCourse?: HomeSuggestedCourse;
 }
 
 export interface HomeChatMessage {
@@ -37,6 +44,7 @@ export interface HomeChatMessage {
   role: 'user' | 'assistant';
   content: string;
   attachments?: Array<{ fileName: string; fileType: string }>;
+  images?: Array<{ fileName: string; dataUrl: string }>;
   actions?: HomeRouteActionBadge[];
   citations?: Array<{
     title: string;
@@ -230,8 +238,8 @@ export function buildHomeRouterMessages(ctx: HomeRouteContext): ChatMessage[] {
   const historyBlock =
     ctx.recentMessages && ctx.recentMessages.length > 0
       ? ctx.recentMessages
-          .slice(-4)
-          .map((m) => `${m.role === 'user' ? '用户' : '助手'}：${m.content.slice(0, 260)}`)
+          .slice(-6)
+          .map((m) => `${m.role === 'user' ? '用户' : '助手'}：${m.content.slice(0, 600)}`)
           .join('\n')
       : '';
 
@@ -339,6 +347,162 @@ ${ctx.userText || '（用户仅上传了资料）'}
   ];
 }
 
+export interface HomeImageChatContext {
+  userText: string;
+  images: Array<{ fileName: string; dataUrl: string }>;
+  language?: 'zh' | 'en';
+  explicitContexts?: HomeResolvedContext[];
+  existingCourseNames?: string[];
+  answerStyle?: HomeAnswerStyle;
+  recentMessages?: Array<{ role: 'user' | 'assistant'; content: string }>;
+}
+
+const SUGGEST_COURSE_MARKER = '<!--GF_SUGGEST_COURSE:';
+const SUGGEST_COURSE_COMPLETE_RE = /<!--\s*GF_SUGGEST_COURSE\s*:\s*(\{[\s\S]*?\})\s*-->/i;
+
+/**
+ * Strips complete or partial trailing `<!--GF_SUGGEST_COURSE:...-->` markers
+ * so hidden course-creation hints never flicker during live streaming.
+ */
+export function stripTrailingCourseSuggestion(text: string): string {
+  let out = text.replace(/<!--\s*GF_SUGGEST_COURSE\s*:\s*\{[\s\S]*?\}\s*-->/gi, '');
+  const lastCommentIdx = out.lastIndexOf('<!--');
+  if (lastCommentIdx !== -1 && !out.slice(lastCommentIdx).includes('-->')) {
+    const tail = out.slice(lastCommentIdx);
+    const compactTail = tail.replace(/\s+/g, '');
+    if (
+      compactTail.startsWith(SUGGEST_COURSE_MARKER) ||
+      SUGGEST_COURSE_MARKER.startsWith(compactTail)
+    ) {
+      out = out.slice(0, lastCommentIdx);
+    }
+  }
+  return out.trimEnd();
+}
+
+/**
+ * Extracts an optional trailing suggested course marker emitted after explaining an uncategorized board image.
+ */
+export function parseTrailingCourseSuggestion(rawText: string): {
+  cleanText: string;
+  suggestedCourse: HomeSuggestedCourse | null;
+} {
+  const match = SUGGEST_COURSE_COMPLETE_RE.exec(rawText);
+  const cleanText = stripTrailingCourseSuggestion(rawText).trim();
+  if (!match?.[1]) {
+    return { cleanText, suggestedCourse: null };
+  }
+  try {
+    const obj = JSON.parse(match[1]) as {
+      name?: unknown;
+      category?: unknown;
+      description?: unknown;
+    };
+    const name = typeof obj.name === 'string' ? obj.name.trim().slice(0, 40) : '';
+    if (!name) return { cleanText, suggestedCourse: null };
+    const rawCat = typeof obj.category === 'string' ? obj.category.trim().toLowerCase() : '';
+    const category: CourseCategory = ['stem', 'language', 'humanities', 'general'].includes(rawCat)
+      ? (rawCat as CourseCategory)
+      : inferCategoryFromText(name);
+    const description =
+      typeof obj.description === 'string' && obj.description.trim()
+        ? obj.description.trim().slice(0, 120)
+        : undefined;
+    return {
+      cleanText,
+      suggestedCourse: { name, category, description },
+    };
+  } catch {
+    return { cleanText, suggestedCourse: null };
+  }
+}
+
+/**
+ * Builds direct multimodal vision Q&A messages without forcing unrelated courses or JSON wrappers.
+ */
+export function buildHomeImageChatMessages(ctx: HomeImageChatContext): ChatMessage[] {
+  const isEn = ctx.language === 'en';
+  const hasExplicitCourse = Boolean(ctx.explicitContexts?.some((e) => e.kind === 'course'));
+  const styleInstruction =
+    ctx.answerStyle === 'rigorous'
+      ? isEn
+        ? '\nAnswer style preference: RIGOROUS — state assumptions/conditions explicitly, provide step-by-step derivations, and note edge cases.'
+        : '\n回答风格偏好：严格推导 —— 明确列出前提条件、逐步展开逻辑或数学推导，并指出边界/反例。'
+      : ctx.answerStyle === 'feynman'
+        ? isEn
+          ? '\nAnswer style preference: FEYNMAN — explain intuitively in plain language using a concrete analogy first, then summarize the key rule.'
+          : '\n回答风格偏好：费曼通俗 —— 先用直白语言和具体类比讲清本质，再收束到核心结论。'
+        : ctx.answerStyle === 'exam_prep'
+          ? isEn
+            ? '\nAnswer style preference: EXAM PREP — be ultra-concise with bulleted takeaways, key formulas, and common pitfalls.'
+            : '\n回答风格偏好：考前速记 —— 用紧凑要点列出核心定义、必背公式与高频陷阱。'
+          : '';
+
+  const suggestCourseRule = !hasExplicitCourse
+    ? `\n6. **可选新建课程建议（仅在正文完全结束后判断）**：如果这张图是值得系统沉淀的学科知识/板书/架构图，且明显不属于下方去重列表中的已有课程，可在**全文最后单独一行**附加隐藏标记：\`<!--GF_SUGGEST_COURSE:{"name":"简短课程名（<=16字）","category":"stem|language|humanities|general"}-->\`。若只是日常随拍、零碎截图或已属于已有课程，则绝不要输出此标记；正文中不要提及该标记或强行关联已有课程。`
+    : '';
+
+  const explicitContextBlock =
+    ctx.explicitContexts && ctx.explicitContexts.length > 0
+      ? ctx.explicitContexts
+          .map(
+            (ec, idx) =>
+              `[@${idx + 1}] (${ec.kind === 'course' ? '课程' : '资料'} · ${ec.label})\n${ec.excerpts
+                .map((ex) => `- ${ex}`)
+                .join('\n')}`
+          )
+          .join('\n\n')
+      : '';
+
+  const historyBlock =
+    ctx.recentMessages && ctx.recentMessages.length > 0
+      ? ctx.recentMessages
+          .slice(-6)
+          .map((m) => `${m.role === 'user' ? '用户' : '助手'}：${m.content.slice(0, 600)}`)
+          .join('\n')
+      : '';
+
+  const dedupBlock =
+    !hasExplicitCourse && ctx.existingCourseNames && ctx.existingCourseNames.length > 0
+      ? `已有课程名（仅用于去重判断是否值得在末尾建议新建课程，严禁在正文中提及或强行关联）：${ctx.existingCourseNames.join('、')}`
+      : null;
+
+  const userTextParts = [
+    `语言：${isEn ? 'en' : 'zh'}`,
+    `图片文件：${ctx.images.map((i) => i.fileName).join(', ')}`,
+    dedupBlock,
+    explicitContextBlock ? `用户显式 @ 指定的参考上下文：\n${explicitContextBlock}` : null,
+    historyBlock ? `最近对话：\n${historyBlock}` : null,
+    `用户问题：\n"""\n${ctx.userText || (isEn ? 'Explain the content of this image clearly.' : '请清晰讲解这张图片的核心内容。')}\n"""`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  return [
+    {
+      role: 'system',
+      content: `你是 ge-fēra 的多模态学习助手。请仔细阅读用户上传的图片（可能是示意图、架构图、电路/指令流水线图、课堂板书、公式推导、代码截图或习题），直接用清晰结构化的 Markdown + LaTeX（行内 $...$，独立 $$...$$；代码用 fenced code block）回答用户问题。
+
+关键原则：
+1. **严格依据图片实际呈现的内容与用户问题作答**；若用户未写具体问题，直接分模块讲解图中的核心结构、关键流程/公式与易错点。
+2. **严禁强行关联或编造任何未提及的课程、标签或背景知识**。
+3. 字迹或标注模糊的地方请如实标出存疑，不要凭空臆测。
+4. 直接输出 Markdown 正文，不要包成 JSON。
+5. 输出语言：${isEn ? 'Respond in concise, accurate English.' : '使用简洁准确的中文。'}${suggestCourseRule}${styleInstruction}`,
+    },
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: userTextParts },
+        ...ctx.images.map((img) => ({
+          type: 'image_url' as const,
+          image_url: { url: img.dataUrl },
+        })),
+      ],
+    },
+  ];
+}
+
 export class StudyRouterEngine {
   private readonly llm: LLMClient;
 
@@ -358,6 +522,31 @@ export class StudyRouterEngine {
       webSearch: ctx.webSearch,
       signal: options?.signal,
     });
+  }
+
+  async answerWithImages(
+    ctx: HomeImageChatContext,
+    options?: { onReplyStream?: (partialReply: string) => void; signal?: AbortSignal }
+  ): Promise<string> {
+    const messages = buildHomeImageChatMessages(ctx);
+    const wrappedStream = options?.onReplyStream
+      ? (partial: string) => options.onReplyStream!(stripTrailingCourseSuggestion(partial))
+      : undefined;
+    if (this.llm.completeText) {
+      return this.llm.completeText(messages, {
+        temperature: 0.25,
+        onStreamText: wrappedStream,
+        signal: options?.signal,
+      });
+    }
+    const fallbackSchema = z.object({ reply: z.string() });
+    const res = await this.llm.completeJson(messages, fallbackSchema, {
+      temperature: 0.25,
+      streamField: wrappedStream ? 'reply' : undefined,
+      onStreamText: wrappedStream,
+      signal: options?.signal,
+    });
+    return res.reply;
   }
 }
 

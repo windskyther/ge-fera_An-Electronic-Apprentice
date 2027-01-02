@@ -110,3 +110,139 @@ export function exportReviewCardsToAnkiCsv(
   }
   return `\uFEFF${rows.join('\r\n')}\r\n`;
 }
+
+export interface ParsedCsvReviewCard {
+  frontPrompt: string;
+  backReference: string;
+  courseHint?: string;
+}
+
+function parseDelimitedRows(text: string, delimiter: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          cell += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\n') {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows;
+}
+
+function normalizeCsvCell(raw: string): string {
+  return raw.replace(/<br\s*\/?>/gi, '\n').trim();
+}
+
+/**
+ * Parses review cards from an RFC-4180 CSV or Anki TSV/text export.
+ * Expects at least two columns (Front, Back) and optionally a 3rd Tags column.
+ */
+export function parseReviewCardsFromCsv(raw: string): ParsedCsvReviewCard[] {
+  const cleaned = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const lines = cleaned.split('\n');
+  let delimiter: string | null = null;
+  let bodyStart = 0;
+
+  while (bodyStart < lines.length) {
+    const trimmed = lines[bodyStart].trim();
+    if (!trimmed) {
+      bodyStart += 1;
+      continue;
+    }
+    if (/^#(separator|html|columns|notetype|deck|tags column|guid column)\s*:/i.test(trimmed)) {
+      const sepMatch = /^#separator\s*:\s*(.+)$/i.exec(trimmed);
+      if (sepMatch) {
+        const sepVal = sepMatch[1].trim().toLowerCase();
+        if (sepVal === 'tab' || sepVal === '\\t') delimiter = '\t';
+        else if (sepVal === 'comma') delimiter = ',';
+        else if (sepVal === 'semicolon') delimiter = ';';
+      }
+      bodyStart += 1;
+      continue;
+    }
+    break;
+  }
+
+  const body = lines.slice(bodyStart).join('\n');
+  if (!body.trim()) return [];
+
+  if (!delimiter) {
+    const firstLine = lines[bodyStart] ?? '';
+    let hasUnquotedComma = false;
+    let hasUnquotedTab = false;
+    let inQ = false;
+    for (let i = 0; i < firstLine.length; i += 1) {
+      const c = firstLine[i];
+      if (c === '"') inQ = !inQ;
+      else if (!inQ && c === ',') hasUnquotedComma = true;
+      else if (!inQ && c === '\t') hasUnquotedTab = true;
+    }
+    delimiter = hasUnquotedTab && !hasUnquotedComma ? '\t' : ',';
+  }
+
+  const rows = parseDelimitedRows(body, delimiter);
+  const out: ParsedCsvReviewCard[] = [];
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const r = rows[i];
+    if (r.length < 2) continue;
+    const front = normalizeCsvCell(r[0] ?? '');
+    const back = normalizeCsvCell(r[1] ?? '');
+    if (!front || !back) continue;
+
+    if (
+      i === 0 &&
+      /^(front|question|正面|问题|题目)$/i.test(front) &&
+      /^(back|answer|reference|背面|答案|解析)$/i.test(back)
+    ) {
+      continue;
+    }
+
+    const rawTags = normalizeCsvCell(r[2] ?? '');
+    let courseHint: string | undefined;
+    if (rawTags) {
+      const candidate = rawTags
+        .split(/\s+/)
+        .map((s) => s.trim())
+        .find((s) => s.length > 0 && s.toLowerCase() !== 'ge-fera');
+      if (candidate) {
+        courseHint = candidate.replace(/_/g, ' ');
+      }
+    }
+
+    out.push({ frontPrompt: front, backReference: back, courseHint });
+  }
+
+  return out;
+}

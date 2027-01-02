@@ -22,6 +22,7 @@ import {
   isAbortError,
   mergeWorkspaceSnapshot,
   performWebSearch,
+  parseTrailingCourseSuggestion,
   polishStudioArtifactWithLLM,
   resolveCaptureConflict,
   resolveWeakSessionsFromDiagnosis,
@@ -104,6 +105,14 @@ export interface CourseExamItemResult {
   weakSessions: Array<{ sessionId: string; sessionTitle: string }>;
 }
 
+export interface StreamingCaptureState {
+  id: string;
+  courseId: string;
+  title: string;
+  mediaDataUrl: string;
+  markdown: string;
+}
+
 interface AppState {
   initialized: boolean;
 
@@ -146,6 +155,7 @@ interface AppState {
   homeRoutingStageByConv: Record<string, 'searching' | 'thinking'>;
   streamingHomeReplyByConv: Record<string, string>;
   isAnalyzingCapture: boolean;
+  streamingCapture: StreamingCaptureState | null;
   streamingTeachingReply: string;
   errorBanner: string | null;
 
@@ -294,6 +304,8 @@ interface AppState {
     hintText?: string;
     linkedDocLocation?: string;
     openInspector?: boolean;
+    onStreamMarkdown?: (partial: string) => void;
+    signal?: AbortSignal;
   }) => Promise<StudyCapture>;
   updateCapture: (
     captureId: string,
@@ -323,6 +335,9 @@ interface AppState {
     backReference: string;
     sourceLocation?: string;
   }) => Promise<ReviewCard>;
+  importReviewCards: (
+    cards: Array<{ courseId: string; frontPrompt: string; backReference: string }>
+  ) => Promise<number>;
 
   // Launch Electronic Apprentice directly from Course / Document / Selection
   launchApprenticeFromDocument: (params: {
@@ -601,31 +616,105 @@ async function runHomeConversationTurn(
     const stateSnap = get();
     const isEn = stateSnap.settings.language === 'en';
 
-    // Fast multimodal board/problem capture path when images are attached without documents
+    // Resolve ONLY explicit @course / @document references into grounded context excerpts
+    const resolveExplicitContexts = (): HomeResolvedContext[] => {
+      const resolved: HomeResolvedContext[] = [];
+      if (!options?.contextRefs || options.contextRefs.length === 0) return resolved;
+      for (const ref of options.contextRefs) {
+        if (ref.kind === 'document') {
+          const doc = stateSnap.documents.find((d) => d.id === ref.id);
+          if (!doc) continue;
+          const retrieved = retrieveRelevantExcerpts([doc], text || doc.fileName, 3);
+          const excerpts =
+            retrieved.length > 0
+              ? retrieved.map((r) => `[${r.location}] ${r.text.slice(0, 420)}`)
+              : doc.chunks.slice(0, 2).map((c) => `[${c.location}] ${c.text.slice(0, 420)}`);
+          if (excerpts.length > 0) {
+            resolved.push({ kind: 'document', id: doc.id, label: doc.fileName, excerpts });
+          }
+        } else {
+          const cDocs = stateSnap.documents.filter(
+            (d) => d.courseId === ref.id && d.sessionId === ''
+          );
+          const retrieved =
+            cDocs.length > 0 ? retrieveRelevantExcerpts(cDocs, text || ref.label, 3) : [];
+          const excerpts = retrieved.map(
+            (r) => `[${r.fileName} · ${r.location}] ${r.text.slice(0, 360)}`
+          );
+          const recentAnns = stateSnap.annotations
+            .filter((a) => a.courseId === ref.id)
+            .slice(0, 2)
+            .map((a) => `[批注 · ${a.location}] ${a.quote}${a.note ? `：${a.note}` : ''}`);
+          const recentCaps = stateSnap.captures
+            .filter((c) => c.courseId === ref.id)
+            .slice(0, 2)
+            .map((c) => `[速记 · ${c.title}] ${c.extractedMarkdown.slice(0, 280)}`);
+          const combined = [...excerpts, ...recentAnns, ...recentCaps].slice(0, 5);
+          resolved.push({
+            kind: 'course',
+            id: ref.id,
+            label: ref.label,
+            excerpts: combined.length > 0 ? combined : ['（该课程暂无已沉淀资料）'],
+          });
+        }
+      }
+      return resolved;
+    };
+
+    // Multimodal image path when images are attached without document files
     if (images.length > 0 && files.length === 0) {
       const lowerText = text.toLowerCase();
       const explicitCourseRef = options?.contextRefs?.find((r) => r.kind === 'course');
-      const matchedCourse =
+      // NEVER fall back to activeCourseId or courses[0] — only bind when explicitly referenced
+      const explicitCourse =
         (explicitCourseRef
           ? stateSnap.courses.find((c) => c.id === explicitCourseRef.id)
           : undefined) ??
-        stateSnap.courses.find((c) => lowerText && lowerText.includes(c.name.toLowerCase())) ??
-        stateSnap.courses.find((c) => c.id === stateSnap.activeCourseId) ??
-        stateSnap.courses[0];
-      const targetCourseId = matchedCourse?.id;
+        (lowerText
+          ? stateSnap.courses.find((c) => {
+              const name = c.name.trim().toLowerCase();
+              return name.length >= 2 && lowerText.includes(name);
+            })
+          : undefined);
 
-      if (targetCourseId) {
+      const wantsArchiveCapture =
+        Boolean(explicitCourse) &&
+        (!text || /识别|转录|归档|存到|保存|板书核对|ocr|transcribe|save|archive|capture/i.test(text));
+
+      set((state) => ({
+        homeRoutingStageByConv: {
+          ...state.homeRoutingStageByConv,
+          [targetConvId]: 'thinking',
+        },
+      }));
+
+      // Only invoke structured CaptureEngine + save into course when user explicitly picked that course & wants capture/OCR
+      if (explicitCourse && wantsArchiveCapture) {
         const isProblem = /题|解|算|证明|错|problem|solve|proof|exercise/i.test(text);
         const createdCaptures: StudyCapture[] = [];
-        for (const img of images) {
+        for (let idx = 0; idx < images.length; idx += 1) {
+          const img = images[idx];
           if (controller.signal.aborted) throw new DOMException('Aborted', 'AbortError');
           const cap = await get().captureBoardImage({
-            courseId: targetCourseId,
+            courseId: explicitCourse.id,
             imageDataUrl: img.dataUrl,
             fileName: img.fileName,
             kind: isProblem ? 'problem_photo' : 'board_photo',
             hintText: text || undefined,
             openInspector: false,
+            signal: controller.signal,
+            onStreamMarkdown:
+              idx === 0
+                ? (partial) => {
+                    if (deletedHomeConvIds.has(targetConvId)) return;
+                    set((state) => ({
+                      streamingHomeReplyByConv: {
+                        ...state.streamingHomeReplyByConv,
+                        [targetConvId]: partial,
+                      },
+                    }));
+                  }
+                : undefined,
           });
           createdCaptures.push(cap);
         }
@@ -659,26 +748,91 @@ async function runHomeConversationTurn(
                 : isEn
                   ? 'Inspect Board'
                   : '核对板书',
-            courseId: targetCourseId,
+            courseId: explicitCourse.id,
             captureId: firstCap.id,
           });
         }
         actions.push({
           target: 'course',
-          label: matchedCourse?.name || (isEn ? 'Course' : '查看课程'),
-          courseId: targetCourseId,
+          label: explicitCourse.name || (isEn ? 'Course' : '查看课程'),
+          courseId: explicitCourse.id,
         });
 
-        const assistantMsg: HomeChatMessage = {
+        await persistAssistantMsg({
           id: `hm_a_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           role: 'assistant',
           content: replyLines.join('\n'),
           actions,
           timestamp: Date.now(),
-        };
-        await persistAssistantMsg(assistantMsg);
+        });
         return;
       }
+
+      // Default: direct streaming multimodal Q&A grounded strictly on the image(s) + explicit @contexts (no unrelated course!)
+      const explicitContexts = resolveExplicitContexts();
+      const router = new StudyRouterEngine(buildClient(stateSnap.settings));
+      const rawReply = await router.answerWithImages(
+        {
+          userText: text,
+          images,
+          language: stateSnap.settings.language,
+          explicitContexts: explicitContexts.length > 0 ? explicitContexts : undefined,
+          existingCourseNames: !explicitCourse
+            ? stateSnap.courses.map((c) => c.name)
+            : undefined,
+          answerStyle: options?.answerStyle,
+          recentMessages: previousMessages.slice(-6).map((m) => ({
+            role: m.role,
+            content: m.content,
+          })),
+        },
+        {
+          signal: controller.signal,
+          onReplyStream: (partialReply) => {
+            if (deletedHomeConvIds.has(targetConvId)) return;
+            set((state) => ({
+              streamingHomeReplyByConv: {
+                ...state.streamingHomeReplyByConv,
+                [targetConvId]: partialReply,
+              },
+            }));
+          },
+        }
+      );
+
+      if (controller.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      const { cleanText, suggestedCourse } = parseTrailingCourseSuggestion(rawReply);
+      const actions: HomeRouteActionBadge[] = [];
+      if (explicitCourse) {
+        actions.push({
+          target: 'course',
+          label: explicitCourse.name,
+          courseId: explicitCourse.id,
+        });
+      } else if (suggestedCourse) {
+        const scLower = suggestedCourse.name.toLowerCase();
+        const alreadyExists = stateSnap.courses.some((c) => {
+          const cLower = c.name.trim().toLowerCase();
+          return cLower === scLower || cLower.includes(scLower) || scLower.includes(cLower);
+        });
+        if (!alreadyExists) {
+          actions.push({
+            target: 'create_course',
+            label: isEn
+              ? `Create Course · ${suggestedCourse.name}`
+              : `新建课程 · ${suggestedCourse.name}`,
+            suggestedCourse,
+          });
+        }
+      }
+      await persistAssistantMsg({
+        id: `hm_a_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        role: 'assistant',
+        content: cleanText,
+        actions: actions.length > 0 ? actions : undefined,
+        timestamp: Date.now(),
+      });
+      return;
     }
 
     const courseDocs = stateSnap.documents.filter((d) => d.sessionId === '');
@@ -1147,6 +1301,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   homeRoutingStageByConv: {},
   streamingHomeReplyByConv: {},
   isAnalyzingCapture: false,
+  streamingCapture: null,
   streamingTeachingReply: '',
   errorBanner: null,
 
@@ -1518,7 +1673,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       homeConversations: state.homeConversations.map((conv) => ({
         id: conv.id,
         title: conv.title,
-        messages: conv.messages,
+        messages: includeLargeMedia
+          ? conv.messages
+          : conv.messages.map((m) =>
+              m.images && m.images.some((img) => img.dataUrl.length > 120_000)
+                ? { ...m, images: undefined }
+                : m
+            ),
         pinned: conv.pinned,
         createdAt: conv.createdAt,
         updatedAt: conv.updatedAt,
@@ -1851,6 +2012,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       role: 'user',
       content: text,
       attachments: combinedAttachments.length > 0 ? combinedAttachments : undefined,
+      images:
+        images.length > 0
+          ? images.map((img) => ({ fileName: img.fileName, dataUrl: img.dataUrl }))
+          : undefined,
       timestamp: now,
     };
 
@@ -1944,7 +2109,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       targetConvId: convId,
       text: lastUserMsg.content,
       files: [],
-      images: [],
+      images: lastUserMsg.images ?? [],
       previousMessages,
       updatedConvWithUser,
       options,
@@ -1998,7 +2163,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       targetConvId: convId,
       text: trimmed,
       files: [],
-      images: [],
+      images: editedUserMsg.images ?? [],
       previousMessages,
       updatedConvWithUser,
       options,
@@ -2320,20 +2485,58 @@ export const useAppStore = create<AppState>((set, get) => ({
     hintText,
     linkedDocLocation,
     openInspector = true,
+    onStreamMarkdown,
+    signal,
   }) => {
-    set({ isAnalyzingCapture: true, errorBanner: null });
+    const isEn = get().settings.language === 'en';
+    const streamId = `stream_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    set({
+      isAnalyzingCapture: true,
+      errorBanner: null,
+      ...(openInspector
+        ? {
+            activeCaptureId: null,
+            streamingCapture: {
+              id: streamId,
+              courseId,
+              title: fileName || (isEn ? 'Board Capture' : '板书识别'),
+              mediaDataUrl: imageDataUrl,
+              markdown: '',
+            },
+          }
+        : {}),
+    });
     try {
       const course = get().courses.find((c) => c.id === courseId);
-      const isEn = get().settings.language === 'en';
       const engine = new CaptureEngine(buildClient(get().settings));
-      const analysis = await engine.analyzeBoardImage({
-        imageDataUrl,
-        fileName,
-        courseName: course?.name ?? (isEn ? 'Course' : '课程'),
-        kind,
-        hintText,
-        language: get().settings.language,
-      });
+      const analysis = await engine.analyzeBoardImage(
+        {
+          imageDataUrl,
+          fileName,
+          courseName: course?.name,
+          kind,
+          hintText,
+          language: get().settings.language,
+        },
+        {
+          signal,
+          onStreamMarkdown: (partial) => {
+            onStreamMarkdown?.(partial);
+            if (openInspector) {
+              set((state) =>
+                state.streamingCapture && state.streamingCapture.id === streamId
+                  ? {
+                      streamingCapture: {
+                        ...state.streamingCapture,
+                        markdown: partial,
+                      },
+                    }
+                  : {}
+              );
+            }
+          },
+        }
+      );
 
       const now = Date.now();
       const capture: StudyCapture = {
@@ -2360,18 +2563,26 @@ export const useAppStore = create<AppState>((set, get) => ({
         captures: [capture, ...state.captures],
         courses: state.courses.map((c) => (c.id === courseId ? { ...c, updatedAt: now } : c)),
         activeCaptureId: openInspector ? capture.id : state.activeCaptureId,
+        streamingCapture:
+          state.streamingCapture?.id === streamId ? null : state.streamingCapture,
       }));
       void broadcastCrossWindowSync();
       return capture;
     } catch (err) {
-      set({
-        errorBanner: `${get().settings.language === 'en' ? 'Capture failed: ' : '识别失败：'}${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      });
+      if (!isAbortError(err, signal)) {
+        set({
+          errorBanner: `${isEn ? 'Capture failed: ' : '识别失败：'}${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        });
+      }
       throw err;
     } finally {
-      set({ isAnalyzingCapture: false });
+      set((state) => ({
+        isAnalyzingCapture: false,
+        streamingCapture:
+          state.streamingCapture?.id === streamId ? null : state.streamingCapture,
+      }));
     }
   },
 
@@ -2591,6 +2802,51 @@ export const useAppStore = create<AppState>((set, get) => ({
     }));
     void broadcastCrossWindowSync();
     return card;
+  },
+
+  importReviewCards: async (incoming) => {
+    if (incoming.length === 0) return 0;
+    const now = Date.now();
+    const isEn = get().settings.language === 'en';
+    const seen = new Set(
+      get().reviewCards.map(
+        (c) =>
+          `${c.courseId}::${c.frontPrompt.trim().toLowerCase()}::${c.backReference
+            .trim()
+            .toLowerCase()}`
+      )
+    );
+    const created: ReviewCard[] = [];
+    for (let i = 0; i < incoming.length; i += 1) {
+      const item = incoming[i];
+      const front = item.frontPrompt.trim();
+      const back = item.backReference.trim();
+      if (!item.courseId || !front || !back) continue;
+      const key = `${item.courseId}::${front.toLowerCase()}::${back.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      created.push(
+        createReviewCard({
+          courseId: item.courseId,
+          sourceType: 'capture',
+          sourceId: `csv_${now}_${i}`,
+          frontPrompt: front,
+          backReference: back,
+          sourceLocation: isEn ? 'CSV Import' : 'CSV 导入',
+          dueNow: true,
+          now: now + i,
+        })
+      );
+    }
+    if (created.length === 0) return 0;
+    await db.reviewCards.bulkPut(created);
+    set((state) => ({
+      reviewCards: [...state.reviewCards, ...created].sort(
+        (a, b) => a.nextReviewAt - b.nextReviewAt
+      ),
+    }));
+    void broadcastCrossWindowSync();
+    return created.length;
   },
 
   launchApprenticeFromDocument: async ({

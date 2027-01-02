@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -31,7 +31,9 @@ import type {
   StudyCapture,
 } from '@core/index.js';
 import type { CourseExamItemResult } from '../../store/useAppStore.js';
-import { CourseExamModal } from './CourseExamModal.js';
+const CourseExamModal = lazy(() =>
+  import('./CourseExamModal.js').then((m) => ({ default: m.CourseExamModal }))
+);
 import { useI18n } from '../../i18n/index.js';
 import {
   ACCEPTED_IMAGE_EXTENSIONS,
@@ -1180,16 +1182,18 @@ export function CourseWorkspace({
       </div>
 
       {/* Course Comprehensive Exam Modal */}
-      {activeCourse && onGenerateCourseExam && onRunCourseExamQuestion && (
-        <CourseExamModal
-          open={courseExamOpen}
-          course={activeCourse}
-          sessions={courseSessions}
-          onClose={() => setCourseExamOpen(false)}
-          onGenerateQuestions={onGenerateCourseExam}
-          onRunQuestion={onRunCourseExamQuestion}
-          onJumpToSession={onOpenSession}
-        />
+      {courseExamOpen && activeCourse && onGenerateCourseExam && onRunCourseExamQuestion && (
+        <Suspense fallback={null}>
+          <CourseExamModal
+            open={courseExamOpen}
+            course={activeCourse}
+            sessions={courseSessions}
+            onClose={() => setCourseExamOpen(false)}
+            onGenerateQuestions={onGenerateCourseExam}
+            onRunQuestion={onRunCourseExamQuestion}
+            onJumpToSession={onOpenSession}
+          />
+        </Suspense>
       )}
 
       {/* Centered Standalone New Course Modal */}

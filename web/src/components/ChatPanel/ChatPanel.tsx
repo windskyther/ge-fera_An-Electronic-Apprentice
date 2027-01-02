@@ -36,6 +36,7 @@ import { useI18n } from '../../i18n/index.js';
 import {
   ACCEPTED_IMAGE_EXTENSIONS,
   compressImageToDataUrl,
+  extractClipboardImages,
   isSupportedImageFile,
 } from '../../platform/image.js';
 import {
@@ -52,6 +53,7 @@ import {
   type KnowledgeStage,
 } from '../ApprenticeAvatar/ApprenticeAvatar.js';
 import { RichStudyText } from '../RichText/RichStudyText.js';
+import { ImagePreviewModal, type PreviewImageItem } from '../Common/ImagePreviewModal.js';
 
 interface ChatPanelProps {
   sessionId: string;
@@ -125,7 +127,10 @@ export function ChatPanel({
   const [stagedImages, setStagedImages] = useState<
     Array<{ id: string; fileName: string; dataUrl: string }>
   >([]);
-  const [zoomedImage, setZoomedImage] = useState<string | null>(null);
+  const [imagePreview, setImagePreview] = useState<{
+    images: PreviewImageItem[];
+    initialIndex: number;
+  } | null>(null);
   const [docError, setDocError] = useState<string | null>(null);
   const [isDraggingDoc, setIsDraggingDoc] = useState(false);
   const [isListening, setIsListening] = useState(false);
@@ -282,15 +287,6 @@ export function ChatPanel({
     setDocError(null);
   }, [sessionId]);
 
-  useEffect(() => {
-    if (!zoomedImage) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setZoomedImage(null);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [zoomedImage]);
-
   const handleStageImages = async (fileList: FileList | File[]) => {
     const arr = Array.from(fileList).filter((f) => isSupportedImageFile(f));
     if (arr.length === 0) return;
@@ -404,20 +400,30 @@ export function ChatPanel({
 
       {stagedImages.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-1.5">
-          {stagedImages.map((img) => (
+          {stagedImages.map((img, idx) => (
             <span
               key={img.id}
               className="inline-flex items-center gap-1.5 rounded-full border border-[#e7e0d9] bg-[#faf6f2] py-0.5 pr-2 pl-1 text-[11px] font-medium text-[#1c1917]"
             >
-              <img
-                src={img.dataUrl}
-                alt={img.fileName}
-                className="h-5 w-5 rounded-full object-cover"
-              />
-              <span className="max-w-[140px] truncate">{img.fileName}</span>
               <button
                 type="button"
-                onClick={() => setStagedImages((prev) => prev.filter((x) => x.id !== img.id))}
+                onClick={() => setImagePreview({ images: stagedImages, initialIndex: idx })}
+                title={t.imagePreviewTitle}
+                className="inline-flex min-w-0 items-center gap-1.5 cursor-zoom-in"
+              >
+                <img
+                  src={img.dataUrl}
+                  alt={img.fileName}
+                  className="h-5 w-5 rounded-full object-cover"
+                />
+                <span className="max-w-[140px] truncate">{img.fileName}</span>
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setStagedImages((prev) => prev.filter((x) => x.id !== img.id));
+                }}
                 className="rounded-full p-0.5 text-[#9b938b] hover:bg-[#e8e1da] hover:text-[#1c1917] cursor-pointer"
               >
                 <X className="h-3 w-3" />
@@ -432,11 +438,7 @@ export function ChatPanel({
         value={draftText}
         onChange={(e) => onDraftChange(e.target.value)}
         onPaste={(e) => {
-          const items = Array.from(e.clipboardData?.items ?? []);
-          const imgFiles = items
-            .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
-            .map((it) => it.getAsFile())
-            .filter((f): f is File => Boolean(f));
+          const imgFiles = extractClipboardImages(e.clipboardData);
           if (imgFiles.length > 0) {
             e.preventDefault();
             void handleStageImages(imgFiles);
@@ -617,6 +619,15 @@ export function ChatPanel({
     </form>
   );
 
+  const renderImagePreviewModal = () =>
+    imagePreview ? (
+      <ImagePreviewModal
+        images={imagePreview.images}
+        initialIndex={imagePreview.initialIndex}
+        onClose={() => setImagePreview(null)}
+      />
+    ) : null;
+
   // Empty state: Copilot centered calm landing canvas with staggered reveal
   if (isEmptyState) {
     return (
@@ -697,6 +708,7 @@ export function ChatPanel({
             </div>
           )}
         </div>
+        {renderImagePreviewModal()}
       </div>
     );
   }
@@ -771,8 +783,12 @@ export function ChatPanel({
                         <button
                           key={i}
                           type="button"
-                          onClick={() => setZoomedImage(img.dataUrl)}
-                          className="overflow-hidden rounded-xl border border-[#e7e0d9] bg-white shadow-xs transition-transform hover:scale-[1.02] cursor-pointer"
+                          onClick={() =>
+                            setImagePreview({ images: msg.images!, initialIndex: i })
+                          }
+                          title={t.imagePreviewTitle}
+                          aria-label={img.fileName || t.imagePreviewTitle}
+                          className="overflow-hidden rounded-xl border border-[#e7e0d9] bg-white shadow-xs transition-transform hover:scale-[1.02] cursor-zoom-in"
                         >
                           <img
                             src={img.dataUrl}
@@ -999,18 +1015,7 @@ export function ChatPanel({
         </div>
       </div>
 
-      {zoomedImage && (
-        <div
-          onClick={() => setZoomedImage(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1c1917]/75 p-4 backdrop-blur-xs animate-ea-fade-in"
-        >
-          <img
-            src={zoomedImage}
-            alt=""
-            className="max-h-[88vh] max-w-[92vw] rounded-2xl object-contain shadow-2xl"
-          />
-        </div>
-      )}
+      {renderImagePreviewModal()}
     </div>
   );
 }

@@ -228,7 +228,7 @@ export function StudioPanel({
         `pre{background:#f7f3ee;border:1px solid #e7e0d9;border-radius:8px;padding:10px 12px;overflow-x:auto;font-family:'JetBrains Mono',Consolas,monospace;font-size:11.5px;white-space:pre-wrap;word-break:break-word;}\n` +
         `code{font-family:'JetBrains Mono',Consolas,monospace;font-size:0.9em;}\n` +
         `svg{max-width:100%;height:auto;}\n` +
-        `.gf-code-block button,.gf-mermaid-block button{display:none!important;}\n` +
+        `.gf-code-block button,.gf-mermaid-block button,.gf-math-copy-btn{display:none!important;}\n` +
         `.katex-display{margin:0.65em 0;text-align:center;overflow:visible!important;}\n` +
         `</style></head><body>${fallbackContent}</body></html>`
     );

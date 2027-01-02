@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
   BookmarkPlus,
@@ -46,21 +46,63 @@ import {
   ApprenticeMark,
   getKnowledgeStage,
 } from './components/ApprenticeAvatar/ApprenticeAvatar.js';
-import { BrainGraph } from './components/BrainGraph/BrainGraph.js';
 import { GeFeraMonogram, GeFeraWordmark } from './components/Brand/GeFeraWordmark.js';
-import { CaptureReviewDrawer } from './components/Capture/CaptureReviewDrawer.js';
-import { ChatPanel } from './components/ChatPanel/ChatPanel.js';
-import { CourseWorkspace } from './components/CourseWorkspace/CourseWorkspace.js';
-import { ExamPanel } from './components/ExamPanel/ExamPanel.js';
 import { HomeChat } from './components/HomeChat/HomeChat.js';
 import { MobileDrawer } from './components/Mobile/MobileDrawer.js';
-import { MobileHubView } from './components/Mobile/MobileHubView.js';
-import { NewSessionModal } from './components/Modals/NewSessionModal.js';
-import { ResetBrainModal } from './components/Modals/ResetBrainModal.js';
-import { SettingsModal, type SettingsTab } from './components/Modals/SettingsModal.js';
-import { ReaderWorkspace } from './components/ReaderWorkspace/ReaderWorkspace.js';
-import { ReviewCenterDrawer } from './components/Review/ReviewCenterDrawer.js';
-import { QuickSearchModal } from './components/Search/QuickSearchModal.js';
+import type { SettingsTab } from './components/Modals/SettingsModal.js';
+
+const BrainGraph = lazy(() =>
+  import('./components/BrainGraph/BrainGraph.js').then((m) => ({ default: m.BrainGraph }))
+);
+const CaptureReviewDrawer = lazy(() =>
+  import('./components/Capture/CaptureReviewDrawer.js').then((m) => ({
+    default: m.CaptureReviewDrawer,
+  }))
+);
+const ChatPanel = lazy(() =>
+  import('./components/ChatPanel/ChatPanel.js').then((m) => ({ default: m.ChatPanel }))
+);
+const CourseWorkspace = lazy(() =>
+  import('./components/CourseWorkspace/CourseWorkspace.js').then((m) => ({
+    default: m.CourseWorkspace,
+  }))
+);
+const ExamPanel = lazy(() =>
+  import('./components/ExamPanel/ExamPanel.js').then((m) => ({ default: m.ExamPanel }))
+);
+const MobileHubView = lazy(() =>
+  import('./components/Mobile/MobileHubView.js').then((m) => ({ default: m.MobileHubView }))
+);
+const NewSessionModal = lazy(() =>
+  import('./components/Modals/NewSessionModal.js').then((m) => ({ default: m.NewSessionModal }))
+);
+const ResetBrainModal = lazy(() =>
+  import('./components/Modals/ResetBrainModal.js').then((m) => ({ default: m.ResetBrainModal }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/Modals/SettingsModal.js').then((m) => ({ default: m.SettingsModal }))
+);
+const ReaderWorkspace = lazy(() =>
+  import('./components/ReaderWorkspace/ReaderWorkspace.js').then((m) => ({
+    default: m.ReaderWorkspace,
+  }))
+);
+const ReviewCenterDrawer = lazy(() =>
+  import('./components/Review/ReviewCenterDrawer.js').then((m) => ({
+    default: m.ReviewCenterDrawer,
+  }))
+);
+const QuickSearchModal = lazy(() =>
+  import('./components/Search/QuickSearchModal.js').then((m) => ({ default: m.QuickSearchModal }))
+);
+
+function ViewFallback() {
+  return (
+    <div className="flex min-h-0 flex-1 items-center justify-center">
+      <Loader2 className="h-5 w-5 animate-spin text-[#9b938b]" />
+    </div>
+  );
+}
 import {
   isTauriRuntime,
   setDesktopAlwaysOnTop,
@@ -146,6 +188,7 @@ export default function App() {
     homeRoutingStageByConv,
     streamingHomeReplyByConv,
     isAnalyzingCapture,
+    streamingCapture,
     streamingTeachingReply,
     errorBanner,
     highlightedMessageId,
@@ -204,6 +247,7 @@ export default function App() {
     deleteReviewCard,
     updateReviewCard,
     addReviewCardFromChat,
+    importReviewCards,
     launchApprenticeFromDocument,
     selectSession,
     createSessionFromPreset,
@@ -286,6 +330,37 @@ export default function App() {
   };
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [reviewCenterOpen, setReviewCenterOpen] = useState(false);
+  const [mountedModals, setMountedModals] = useState({
+    newSession: false,
+    reset: false,
+    settings: false,
+    review: false,
+    capture: false,
+    search: false,
+  });
+  useEffect(() => {
+    setMountedModals((prev) => {
+      const next = {
+        newSession: prev.newSession || newModalOpen,
+        reset: prev.reset || resetModalOpen,
+        settings: prev.settings || settingsOpen,
+        review: prev.review || reviewCenterOpen,
+        capture: prev.capture || Boolean(activeCaptureId || streamingCapture),
+        search: prev.search || quickSearchOpen,
+      };
+      if (
+        next.newSession === prev.newSession &&
+        next.reset === prev.reset &&
+        next.settings === prev.settings &&
+        next.review === prev.review &&
+        next.capture === prev.capture &&
+        next.search === prev.search
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, [newModalOpen, resetModalOpen, settingsOpen, reviewCenterOpen, activeCaptureId, streamingCapture, quickSearchOpen]);
   const [chatArchivePickerOpen, setChatArchivePickerOpen] = useState(false);
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
   const [renamingSessionTitle, setRenamingSessionTitle] = useState('');
@@ -1967,8 +2042,35 @@ export default function App() {
                     });
                   }}
                   onClearMessages={clearHomeMessages}
-                  onTriggerAction={(action) => {
-                    if (action.target === 'capture' && action.captureId) {
+                  onTriggerAction={(action, msg) => {
+                    if (action.target === 'create_course' && action.suggestedCourse) {
+                      const sc = action.suggestedCourse;
+                      const existing = courses.find(
+                        (c) => c.name.trim().toLowerCase() === sc.name.trim().toLowerCase()
+                      );
+                      if (existing) {
+                        selectCourse(existing.id);
+                        return;
+                      }
+                      void (async () => {
+                        const created = await createCourse({
+                          name: sc.name,
+                          category: sc.category,
+                          description: sc.description,
+                        });
+                        if (msg?.content) {
+                          await addQuickNoteCapture({
+                            courseId: created.id,
+                            title: sc.name,
+                            extractedMarkdown: msg.content,
+                            kind: 'board_photo',
+                          });
+                        }
+                        selectCourse(created.id);
+                        setImportStatus(t.homeCourseCreatedToast(created.name));
+                        window.setTimeout(() => setImportStatus(null), 3000);
+                      })();
+                    } else if (action.target === 'capture' && action.captureId) {
                       openCaptureInspector(action.captureId);
                     } else if (action.target === 'reader' && action.documentId) {
                       openDocumentInReader(action.documentId, action.location ?? null);
@@ -2004,6 +2106,7 @@ export default function App() {
 
               {/* VIEW 2: Course Workspace */}
               {view === 'courses' && (
+          <Suspense fallback={<ViewFallback />}>
           <CourseWorkspace
             courses={courses}
             activeCourseId={activeCourseId}
@@ -2054,10 +2157,12 @@ export default function App() {
             onGenerateCourseExam={generateCourseExamQuestions}
             onRunCourseExamQuestion={runCourseExamQuestion}
           />
+          </Suspense>
         )}
 
               {/* VIEW 3: Interactive Reader Workspace */}
               {view === 'reader' && (
+          <Suspense fallback={<ViewFallback />}>
           <ReaderWorkspace
             courses={courses}
             documents={documents}
@@ -2128,6 +2233,7 @@ export default function App() {
               }
             }}
           />
+          </Suspense>
         )}
 
               {/* VIEW 4: Signature Electronic Apprentice Workspace (100% Preserved & Enhanced) */}
@@ -2603,6 +2709,7 @@ export default function App() {
                 </div>
               ) : (
                 <div key={activeTab} className="animate-ea-fade-in flex min-h-0 flex-1 flex-col">
+                  <Suspense fallback={<ViewFallback />}>
                   {activeTab === 'chat' ? (
                     <ChatPanel
                       sessionId={activeSession.id}
@@ -2682,6 +2789,7 @@ export default function App() {
                       onBackToTeach={() => setActiveTab('chat')}
                     />
                   )}
+                  </Suspense>
                 </div>
               )}
             </div>
@@ -2771,6 +2879,7 @@ export default function App() {
                         setBrainPanelOpen(false);
                       }}
                     />
+                    <Suspense fallback={<ViewFallback />}>
                     <BrainGraph
                       brain={activeSession.brain}
                       documents={activeSessionDocuments}
@@ -2802,6 +2911,7 @@ export default function App() {
                       }
                       onDeleteRule={(rid) => void deleteBrainRule(activeSession.id, rid)}
                     />
+                    </Suspense>
                   </>
                 )}
               </div>
@@ -2810,6 +2920,7 @@ export default function App() {
         )}
               {/* VIEW 5: Mobile 2-Column Bento Hub */}
               {view === 'hub' && (
+                <Suspense fallback={<ViewFallback />}>
                 <MobileHubView
                   courses={courses}
                   documents={documents}
@@ -2837,6 +2948,7 @@ export default function App() {
                     });
                   }}
                 />
+                </Suspense>
               )}
             </div>
           );
@@ -3016,114 +3128,142 @@ export default function App() {
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
-      {/* Modals */}
-      <NewSessionModal
-        open={newModalOpen}
-        isGenerating={isGeneratingQuestions}
-        onClose={() => setNewModalOpen(false)}
-        onStartFreeTalk={async (params) => {
-          await createFreeTalkSession(params);
-        }}
-        onSelectPreset={async (presetId, studentLevel) => {
-          await createSessionFromPreset(presetId, studentLevel);
-        }}
-        onCreateCustom={async (params) => {
-          await createCustomSession(params);
-        }}
-      />
+      {/* Lazy-Mounted Modals (sticky after first open so close animations finish smoothly) */}
+      {mountedModals.newSession && (
+        <Suspense fallback={null}>
+          <NewSessionModal
+            open={newModalOpen}
+            isGenerating={isGeneratingQuestions}
+            onClose={() => setNewModalOpen(false)}
+            onStartFreeTalk={async (params) => {
+              await createFreeTalkSession(params);
+            }}
+            onSelectPreset={async (presetId, studentLevel) => {
+              await createSessionFromPreset(presetId, studentLevel);
+            }}
+            onCreateCustom={async (params) => {
+              await createCustomSession(params);
+            }}
+          />
+        </Suspense>
+      )}
 
-      <ResetBrainModal
-        open={resetModalOpen}
-        sessions={sessions}
-        activeSessionId={activeSessionId}
-        onClose={() => setResetModalOpen(false)}
-        onConfirm={async (ids) => {
-          await resetSessionsByIds(ids);
-        }}
-      />
+      {mountedModals.reset && (
+        <Suspense fallback={null}>
+          <ResetBrainModal
+            open={resetModalOpen}
+            sessions={sessions}
+            activeSessionId={activeSessionId}
+            onClose={() => setResetModalOpen(false)}
+            onConfirm={async (ids) => {
+              await resetSessionsByIds(ids);
+            }}
+          />
+        </Suspense>
+      )}
 
-      <SettingsModal
-        open={settingsOpen}
-        activeTab={settingsTab}
-        onTabChange={setSettingsTab}
-        settings={settings}
-        onClose={() => setSettingsOpen(false)}
-        onSave={updateSettings}
-        onTestConnection={testConnection}
-        onLoadStorageBreakdown={getStorageBreakdown}
-        onExportWorkspace={exportFullWorkspaceJson}
-        onImportWorkspace={importFullWorkspaceJson}
-        courses={courses}
-        activeCourseId={activeCourseId}
-        documents={documents}
-        annotations={annotations}
-        captures={captures}
-        sessions={sessions}
-        reviewCards={reviewCards}
-        conversations={homeConversations}
-        artifacts={artifacts}
-        onSelectCourse={selectCourse}
-        onOpenSession={selectSession}
-        onSaveArtifact={saveStudioArtifact}
-        onPolishArtifact={polishStudioArtifact}
-        syncClient={syncClientRef.current!}
-        syncState={syncState}
-        currentHandoff={currentHandoff}
-        latestCapture={captures[0] ?? null}
-        activeSession={activeSession}
-        syncOfflineQueue={syncOfflineQueue}
-        syncConflicts={syncConflicts}
-        buildWorkspaceSnapshot={buildWorkspaceSnapshot}
-        onQueueSyncEnvelope={queueSyncEnvelope}
-        onSetSyncOfflineQueue={setSyncOfflineQueue}
-        onResolveSyncConflict={resolveSyncConflict}
-      />
+      {mountedModals.settings && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            open={settingsOpen}
+            activeTab={settingsTab}
+            onTabChange={setSettingsTab}
+            settings={settings}
+            onClose={() => setSettingsOpen(false)}
+            onSave={updateSettings}
+            onTestConnection={testConnection}
+            onLoadStorageBreakdown={getStorageBreakdown}
+            onExportWorkspace={exportFullWorkspaceJson}
+            onImportWorkspace={importFullWorkspaceJson}
+            courses={courses}
+            activeCourseId={activeCourseId}
+            documents={documents}
+            annotations={annotations}
+            captures={captures}
+            sessions={sessions}
+            reviewCards={reviewCards}
+            conversations={homeConversations}
+            artifacts={artifacts}
+            onSelectCourse={selectCourse}
+            onOpenSession={selectSession}
+            onSaveArtifact={saveStudioArtifact}
+            onPolishArtifact={polishStudioArtifact}
+            syncClient={syncClientRef.current!}
+            syncState={syncState}
+            currentHandoff={currentHandoff}
+            latestCapture={captures[0] ?? null}
+            activeSession={activeSession}
+            syncOfflineQueue={syncOfflineQueue}
+            syncConflicts={syncConflicts}
+            buildWorkspaceSnapshot={buildWorkspaceSnapshot}
+            onQueueSyncEnvelope={queueSyncEnvelope}
+            onSetSyncOfflineQueue={setSyncOfflineQueue}
+            onResolveSyncConflict={resolveSyncConflict}
+          />
+        </Suspense>
+      )}
 
-      <ReviewCenterDrawer
-        open={reviewCenterOpen}
-        courses={courses}
-        reviewCards={reviewCards}
-        onClose={() => setReviewCenterOpen(false)}
-        onGradeCard={gradeReviewCard}
-        onDeleteCard={deleteReviewCard}
-        onAddCard={async (params) => {
-          await addReviewCardFromChat(params);
-        }}
-        onUpdateCard={updateReviewCard}
-        onReviewWithApprentice={(courseId, prompt) => {
-          void createFreeTalkSession({
-            courseId,
-            initialMessage: t.reviewStartPrompt(prompt),
-          });
-        }}
-      />
+      {mountedModals.review && (
+        <Suspense fallback={null}>
+          <ReviewCenterDrawer
+            open={reviewCenterOpen}
+            courses={courses}
+            reviewCards={reviewCards}
+            ttsVoiceURI={settings.ttsVoiceURI}
+            ttsRate={settings.ttsRate}
+            onClose={() => setReviewCenterOpen(false)}
+            onGradeCard={gradeReviewCard}
+            onDeleteCard={deleteReviewCard}
+            onAddCard={async (params) => {
+              await addReviewCardFromChat(params);
+            }}
+            onUpdateCard={updateReviewCard}
+            onImportCards={importReviewCards}
+            onReviewWithApprentice={(courseId, prompt) => {
+              void createFreeTalkSession({
+                courseId,
+                initialMessage: t.reviewStartPrompt(prompt),
+              });
+            }}
+          />
+        </Suspense>
+      )}
 
-      <CaptureReviewDrawer
-        capture={activeCapture}
-        isLaunchingApprentice={isGeneratingQuestions}
-        onClose={() => openCaptureInspector(null)}
-        onUpdate={updateCapture}
-        onLaunchApprentice={async (captureId) => {
-          await launchApprenticeFromCapture(captureId);
-        }}
-      />
+      {mountedModals.capture && (
+        <Suspense fallback={null}>
+          <CaptureReviewDrawer
+            capture={activeCapture}
+            streamingCapture={streamingCapture}
+            isLaunchingApprentice={isGeneratingQuestions}
+            onClose={() => openCaptureInspector(null)}
+            onUpdate={updateCapture}
+            onLaunchApprentice={async (captureId) => {
+              await launchApprenticeFromCapture(captureId);
+            }}
+          />
+        </Suspense>
+      )}
 
-      <QuickSearchModal
-        open={quickSearchOpen}
-        courses={courses}
-        documents={documents}
-        annotations={annotations}
-        captures={captures}
-        sessions={sessions}
-        conversations={homeConversations}
-        activeCourseId={activeCourseId}
-        onClose={() => setQuickSearchOpen(false)}
-        onSelectCourse={selectCourse}
-        onOpenDocument={openDocumentInReader}
-        onOpenSession={selectSession}
-        onOpenCapture={(captureId) => openCaptureInspector(captureId)}
-        onOpenConversation={selectHomeConversation}
-      />
+      {mountedModals.search && (
+        <Suspense fallback={null}>
+          <QuickSearchModal
+            open={quickSearchOpen}
+            courses={courses}
+            documents={documents}
+            annotations={annotations}
+            captures={captures}
+            sessions={sessions}
+            conversations={homeConversations}
+            activeCourseId={activeCourseId}
+            onClose={() => setQuickSearchOpen(false)}
+            onSelectCourse={selectCourse}
+            onOpenDocument={openDocumentInReader}
+            onOpenSession={selectSession}
+            onOpenCapture={(captureId) => openCaptureInspector(captureId)}
+            onOpenConversation={selectHomeConversation}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

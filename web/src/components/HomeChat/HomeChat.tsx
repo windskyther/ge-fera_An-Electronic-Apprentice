@@ -16,6 +16,7 @@ import {
   Eye,
   FileText,
   FolderKanban,
+  FolderPlus,
   Globe,
   Loader2,
   Mic,
@@ -51,6 +52,7 @@ import { useI18n } from '../../i18n/index.js';
 import {
   ACCEPTED_IMAGE_EXTENSIONS,
   compressImageToDataUrl,
+  extractClipboardImages,
   isSupportedImageFile,
 } from '../../platform/image.js';
 import { startVoiceDictation, type VoiceDictationController } from '../../platform/speech.js';
@@ -60,6 +62,7 @@ import {
 } from '../../hooks/useMobileComposerLift.js';
 import { GeFeraWordmark } from '../Brand/GeFeraWordmark.js';
 import { RichStudyText } from '../RichText/RichStudyText.js';
+import { ImagePreviewModal, type PreviewImageItem } from '../Common/ImagePreviewModal.js';
 import type { ApiProfile } from '../../store/db.js';
 
 export interface StagedHomeImage {
@@ -118,7 +121,7 @@ interface HomeChatProps {
     backReference: string;
   }) => Promise<void>;
   onClearMessages: () => Promise<void>;
-  onTriggerAction: (action: HomeRouteActionBadge) => void;
+  onTriggerAction: (action: HomeRouteActionBadge, message?: HomeChatMessage) => void;
   onOpenCitation: (citation: NonNullable<HomeChatMessage['citations']>[number]) => void;
   onGradeReviewCard: (cardId: string, quality: ReviewQuality) => Promise<void>;
   onDismissReviewCard: (cardId: string) => void;
@@ -130,6 +133,7 @@ const ACTION_ICON = {
   reader: BookOpen,
   apprentice: Brain,
   capture: ScanText,
+  create_course: FolderPlus,
 };
 
 function stripMathMarkers(raw: string): string {
@@ -204,6 +208,10 @@ export function HomeChat({
   const [chatSearchIndex, setChatSearchIndex] = useState(0);
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState('');
+  const [imagePreview, setImagePreview] = useState<{
+    images: PreviewImageItem[];
+    initialIndex: number;
+  } | null>(null);
   const [saveMenu, setSaveMenu] = useState<{ msgId: string; kind: 'note' | 'review' } | null>(null);
   const [saveFeedback, setSaveFeedback] = useState<{
     msgId: string;
@@ -213,7 +221,9 @@ export function HomeChat({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
-  const msgNodeRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
+  const chatSearchMarksRef = useRef<HTMLElement[]>([]);
+  const [chatSearchHitCount, setChatSearchHitCount] = useState(0);
   const mentionMenuRef = useRef<HTMLDivElement | null>(null);
   const plusMenuRef = useRef<HTMLDivElement | null>(null);
   const closeDrawerTimerRef = useRef<number | null>(null);
@@ -597,24 +607,51 @@ export function HomeChat({
     setMentionIndex(0);
   };
 
-  const chatSearchMatches = useMemo(() => {
-    const q = chatSearchQuery.trim().toLowerCase();
-    if (!q) return [];
-    return messages
-      .filter((m) => m.content.toLowerCase().includes(q))
-      .map((m) => m.id);
-  }, [messages, chatSearchQuery]);
+  const activeSearchQuery = chatSearchOpen ? chatSearchQuery.trim() : '';
+
+  const applyActiveSearchMark = (idx: number, shouldScroll: boolean) => {
+    const marks = chatSearchMarksRef.current;
+    for (const el of marks) {
+      el.classList.remove('gf-search-mark-active');
+    }
+    if (marks.length === 0) return;
+    const clamped = ((idx % marks.length) + marks.length) % marks.length;
+    const active = marks[clamped];
+    if (!active) return;
+    active.classList.add('gf-search-mark-active');
+    if (shouldScroll) {
+      active.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+    }
+  };
 
   useEffect(() => {
-    setChatSearchIndex(0);
-  }, [chatSearchQuery]);
+    if (!activeSearchQuery) {
+      chatSearchMarksRef.current = [];
+      setChatSearchHitCount(0);
+      setChatSearchIndex(0);
+      return;
+    }
+    const raf = window.requestAnimationFrame(() => {
+      const marks = Array.from(
+        messagesContainerRef.current?.querySelectorAll<HTMLElement>('mark[data-gf-search-hit="true"]') ??
+          []
+      );
+      chatSearchMarksRef.current = marks;
+      setChatSearchHitCount(marks.length);
+      setChatSearchIndex(0);
+      if (marks.length > 0) {
+        applyActiveSearchMark(0, true);
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [activeSearchQuery, messages]);
 
   const jumpToChatMatch = (nextIdx: number) => {
-    if (chatSearchMatches.length === 0) return;
-    const wrapped = (nextIdx + chatSearchMatches.length) % chatSearchMatches.length;
+    const total = chatSearchMarksRef.current.length;
+    if (total === 0) return;
+    const wrapped = (nextIdx + total) % total;
     setChatSearchIndex(wrapped);
-    const msgId = chatSearchMatches[wrapped];
-    msgNodeRefs.current[msgId]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    applyActiveSearchMark(wrapped, true);
   };
 
   const handleExportCurrentChatMd = () => {
@@ -1075,20 +1112,30 @@ export function HomeChat({
               </button>
             </span>
           ))}
-          {stagedImages.map((img) => (
+          {stagedImages.map((img, idx) => (
             <span
               key={img.id}
               className="inline-flex items-center gap-1.5 rounded-full border border-[#e7e0d9] bg-[#faf6f2] py-0.5 pr-2 pl-1 text-[11px] font-medium text-[#1c1917]"
             >
-              <img
-                src={img.dataUrl}
-                alt={img.fileName}
-                className="h-5 w-5 rounded-full object-cover"
-              />
-              <span className="max-w-[140px] truncate">{img.fileName}</span>
               <button
                 type="button"
-                onClick={() => setStagedImages((prev) => prev.filter((x) => x.id !== img.id))}
+                onClick={() => setImagePreview({ images: stagedImages, initialIndex: idx })}
+                title={t.imagePreviewTitle}
+                className="inline-flex min-w-0 items-center gap-1.5 cursor-zoom-in"
+              >
+                <img
+                  src={img.dataUrl}
+                  alt={img.fileName}
+                  className="h-5 w-5 rounded-full object-cover"
+                />
+                <span className="max-w-[140px] truncate">{img.fileName}</span>
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setStagedImages((prev) => prev.filter((x) => x.id !== img.id));
+                }}
                 className="rounded-full p-0.5 text-[#9b938b] hover:bg-[#e8e1da] hover:text-[#1c1917] cursor-pointer"
               >
                 <X className="h-3 w-3" />
@@ -1174,6 +1221,13 @@ export function HomeChat({
               setMentionOpen(true);
             } else if (mentionOpen) {
               setMentionOpen(false);
+            }
+          }}
+          onPaste={(e) => {
+            const imgs = extractClipboardImages(e.clipboardData);
+            if (imgs.length > 0) {
+              e.preventDefault();
+              void handleStageFiles(imgs);
             }
           }}
           onKeyDown={(e) => {
@@ -1478,6 +1532,15 @@ export function HomeChat({
     },
   };
 
+  const renderImagePreviewModal = () =>
+    imagePreview ? (
+      <ImagePreviewModal
+        images={imagePreview.images}
+        initialIndex={imagePreview.initialIndex}
+        onClose={() => setImagePreview(null)}
+      />
+    ) : null;
+
   if (isEmptyState) {
     return (
       <div
@@ -1505,6 +1568,7 @@ export function HomeChat({
         </div>
 
         {renderRightReviewDrawer()}
+        {renderImagePreviewModal()}
       </div>
     );
   }
@@ -1592,15 +1656,15 @@ export function HomeChat({
               />
               {chatSearchQuery.trim() && (
                 <span className="shrink-0 font-mono text-[10.5px] text-[#78716c]">
-                  {chatSearchMatches.length > 0
-                    ? `${chatSearchIndex + 1}/${chatSearchMatches.length}`
+                  {chatSearchHitCount > 0
+                    ? `${chatSearchIndex + 1}/${chatSearchHitCount}`
                     : t.readerSearchNoMatch}
                 </span>
               )}
             </div>
             <button
               type="button"
-              disabled={chatSearchMatches.length === 0}
+              disabled={chatSearchHitCount === 0}
               onClick={() => jumpToChatMatch(chatSearchIndex - 1)}
               className="rounded-full border border-[#e7e0d9] bg-white p-1 text-[#44403c] disabled:opacity-35 cursor-pointer"
             >
@@ -1608,7 +1672,7 @@ export function HomeChat({
             </button>
             <button
               type="button"
-              disabled={chatSearchMatches.length === 0}
+              disabled={chatSearchHitCount === 0}
               onClick={() => jumpToChatMatch(chatSearchIndex + 1)}
               className="rounded-full border border-[#e7e0d9] bg-white p-1 text-[#44403c] disabled:opacity-35 cursor-pointer"
             >
@@ -1629,24 +1693,44 @@ export function HomeChat({
       )}
 
       <div className="min-h-0 min-w-0 w-full flex-1 overflow-x-hidden overflow-y-auto px-4 py-5 sm:px-5">
-        <div className="mx-auto w-full min-w-0 max-w-[720px] space-y-6">
+        <div ref={messagesContainerRef} className="mx-auto w-full min-w-0 max-w-[720px] space-y-6">
           {messages.map((msg, msgIdx) => {
-            const isSearchHit = chatSearchMatches[chatSearchIndex] === msg.id;
             if (msg.role === 'user') {
               const isEditing = editingMsgId === msg.id;
+              const visibleAttachments =
+                msg.images && msg.images.length > 0
+                  ? (msg.attachments ?? []).filter((att) => att.fileType !== 'image')
+                  : (msg.attachments ?? []);
               return (
                 <div
                   key={msg.id}
-                  ref={(el) => {
-                    msgNodeRefs.current[msg.id] = el;
-                  }}
-                  className={`group animate-ea-fade-up flex min-w-0 flex-col items-end gap-1.5 ${
-                    isSearchHit ? 'rounded-2xl ring-2 ring-amber-400/70 p-1' : ''
-                  }`}
+                  className="group animate-ea-fade-up flex min-w-0 flex-col items-end gap-1.5"
                 >
-                  {msg.attachments && msg.attachments.length > 0 && (
+                  {msg.images && msg.images.length > 0 && (
+                    <div className="flex max-w-[85%] flex-wrap justify-end gap-2">
+                      {msg.images.map((img, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          onClick={() =>
+                            setImagePreview({ images: msg.images!, initialIndex: i })
+                          }
+                          title={t.imagePreviewTitle}
+                          aria-label={img.fileName || t.imagePreviewTitle}
+                          className="overflow-hidden rounded-xl border border-[#e7e0d9] bg-white copilot-card-shadow transition-transform hover:scale-[1.02] cursor-zoom-in"
+                        >
+                          <img
+                            src={img.dataUrl}
+                            alt={img.fileName}
+                            className="h-24 w-auto max-w-[200px] object-cover"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {visibleAttachments.length > 0 && (
                     <div className="flex flex-wrap justify-end gap-1.5">
-                      {msg.attachments.map((att, i) => (
+                      {visibleAttachments.map((att, i) => (
                         <span
                           key={i}
                           className="inline-flex items-center gap-1 rounded-full border border-[#e7e0d9] bg-white px-2.5 py-0.5 text-[11px] text-[#57534e]"
@@ -1723,7 +1807,11 @@ export function HomeChat({
                     msg.content && (
                       <>
                         <div className="min-w-0 max-w-[85%] overflow-hidden rounded-2xl bg-[#efeae4] px-4 py-3 text-[14.5px] leading-relaxed text-[#1c1917]">
-                          <RichStudyText content={msg.content} compact />
+                          <RichStudyText
+                            content={msg.content}
+                            compact
+                            highlightQuery={activeSearchQuery}
+                          />
                         </div>
                         {!isRouting && (
                           <button
@@ -1761,17 +1849,13 @@ export function HomeChat({
               saveMenu?.msgId === msg.id ? saveMenu.kind : null;
 
             return (
-              <div
-                key={msg.id}
-                ref={(el) => {
-                  msgNodeRefs.current[msg.id] = el;
-                }}
-                className={`animate-ea-fade-up min-w-0 w-full space-y-2.5 ${
-                  isSearchHit ? 'rounded-2xl ring-2 ring-amber-400/70 p-2' : ''
-                }`}
-              >
+              <div key={msg.id} className="animate-ea-fade-up min-w-0 w-full space-y-2.5">
                 <div className="min-w-0 w-full text-[15px] leading-[1.75] text-[#292524]">
-                  <RichStudyText content={msg.content} compact />
+                  <RichStudyText
+                    content={msg.content}
+                    compact
+                    highlightQuery={activeSearchQuery}
+                  />
                 </div>
 
                 {((msg.actions && msg.actions.length > 0) ||
@@ -1784,7 +1868,7 @@ export function HomeChat({
                         <button
                           key={idx}
                           type="button"
-                          onClick={() => onTriggerAction(act)}
+                          onClick={() => onTriggerAction(act, msg)}
                           className="inline-flex items-center gap-1.5 rounded-full bg-[#1c1917] px-3 py-1.5 text-xs font-medium text-white transition-all hover:bg-[#332e2b] active:scale-[0.97] cursor-pointer"
                         >
                           <Icon className="h-3.5 w-3.5 text-amber-300" />
@@ -1969,6 +2053,7 @@ export function HomeChat({
       </div>
 
       {renderRightReviewDrawer()}
+      {renderImagePreviewModal()}
     </div>
   );
 }

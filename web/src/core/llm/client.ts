@@ -27,6 +27,13 @@ export interface CompleteJsonOptions {
   signal?: AbortSignal;
 }
 
+export interface CompleteTextOptions {
+  temperature?: number;
+  onStreamText?: (partialText: string) => void;
+  webSearch?: boolean;
+  signal?: AbortSignal;
+}
+
 export function createAbortError(): Error {
   if (typeof DOMException !== 'undefined') {
     return new DOMException('The operation was aborted.', 'AbortError');
@@ -49,6 +56,7 @@ export interface LLMClient {
     schema: z.ZodType<T, z.ZodTypeDef, unknown>,
     options?: CompleteJsonOptions
   ): Promise<T>;
+  completeText?(messages: ChatMessage[], options?: CompleteTextOptions): Promise<string>;
 }
 
 /**
@@ -79,6 +87,40 @@ export function stripReasoningTags(raw: string): string {
     cleaned = withoutTag;
   }
   return cleaned.trim();
+}
+
+/**
+ * Strips completed reasoning tags while streaming plain text and holds back
+ * output while inside an unclosed `<think>` / `<reasoning>` / `<thought>` block.
+ */
+export function stripStreamingReasoningText(raw: string): string {
+  const withoutClosed = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<reasoning>[\s\S]*?<\/reasoning>/gi, '')
+    .replace(/<thought>[\s\S]*?<\/thought>/gi, '');
+  const openMatch = /<(?:think|reasoning|thought)>/i.exec(withoutClosed);
+  if (openMatch) {
+    return withoutClosed.slice(0, openMatch.index).trimStart();
+  }
+  return withoutClosed.trimStart();
+}
+
+function isUnsupportedVisionError(errText: string): boolean {
+  return /image|vision|multimodal|content.*array|unknown variant|unsupported/i.test(errText);
+}
+
+function formatApiError(
+  status: number,
+  errText: string,
+  hasImage: boolean,
+  visionModel?: string
+): Error {
+  if (hasImage && (status === 400 || status === 422) && !visionModel?.trim() && isUnsupportedVisionError(errText)) {
+    return new Error(
+      `当前模型不支持识图，请在「设置 → 模型与 API」中填写支持视觉的模型（如 qwen-vl-max / gpt-4o / gemini-2.5-flash）。原始报错 (${status}): ${errText.slice(0, 180)}`
+    );
+  }
+  return new Error(`LLM API 请求失败 (${status}): ${errText.slice(0, 300)}`);
 }
 
 /**
@@ -532,6 +574,9 @@ export class OpenAICompatibleClient implements LLMClient {
       throw createAbortError();
     }
     if (!res.ok) {
+      if (hasImage && (res.status === 400 || res.status === 422) && isUnsupportedVisionError(text)) {
+        throw formatApiError(res.status, text, hasImage, this.config.visionModel);
+      }
       // Broad fallback: many vLLM / SGLang / university gateways reject `response_format` or provider search params
       if (useJsonMode && (res.status === 400 || res.status === 422 || res.status === 500)) {
         return this.requestRaw(messages, temperature, false, enableWebSearch, signal);
@@ -539,7 +584,7 @@ export class OpenAICompatibleClient implements LLMClient {
       if (nativeSearchApplied && (res.status === 400 || res.status === 422)) {
         return this.requestRaw(messages, temperature, false, false, signal);
       }
-      throw new Error(`LLM API 请求失败 (${res.status}): ${text.slice(0, 300)}`);
+      throw formatApiError(res.status, text, hasImage, this.config.visionModel);
     }
 
     return extractResponseContent(text);
@@ -602,6 +647,9 @@ export class OpenAICompatibleClient implements LLMClient {
       if (signal?.aborted) {
         throw createAbortError();
       }
+      if (hasImage && (res.status === 400 || res.status === 422) && isUnsupportedVisionError(errText)) {
+        throw formatApiError(res.status, errText, hasImage, this.config.visionModel);
+      }
       if (useJsonMode && (res.status === 400 || res.status === 422 || res.status === 500)) {
         return this.requestRawStream(
           messages,
@@ -615,7 +663,7 @@ export class OpenAICompatibleClient implements LLMClient {
       if (nativeSearchApplied && (res.status === 400 || res.status === 422)) {
         return this.requestRawStream(messages, temperature, false, onRawUpdate, false, signal);
       }
-      throw new Error(`LLM API 请求失败 (${res.status}): ${errText.slice(0, 300)}`);
+      throw formatApiError(res.status, errText, hasImage, this.config.visionModel);
     }
 
     if (!res.body || typeof res.body.getReader !== 'function') {
@@ -794,6 +842,13 @@ export class OpenAICompatibleClient implements LLMClient {
         if (isAbortError(err, options.signal)) {
           throw err;
         }
+        if (
+          !raw &&
+          err instanceof Error &&
+          (/LLM API 请求失败 \(4\d\d\)|当前模型不支持识图/.test(err.message))
+        ) {
+          throw err;
+        }
         lastError = err;
         if (attempt === maxRetries) break;
         if (raw) {
@@ -811,5 +866,29 @@ export class OpenAICompatibleClient implements LLMClient {
     }
 
     throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  }
+
+  async completeText(
+    messages: ChatMessage[],
+    options: CompleteTextOptions = {}
+  ): Promise<string> {
+    const temperature = options.temperature ?? this.config.temperature ?? 0.25;
+    let lastEmitted = '';
+    const raw = await this.requestRawStream(
+      messages,
+      temperature,
+      false,
+      (assembled) => {
+        if (!options.onStreamText) return;
+        const cleaned = stripStreamingReasoningText(assembled);
+        if (cleaned !== lastEmitted) {
+          lastEmitted = cleaned;
+          options.onStreamText(cleaned);
+        }
+      },
+      Boolean(options.webSearch),
+      options.signal
+    );
+    return stripReasoningTags(raw);
   }
 }

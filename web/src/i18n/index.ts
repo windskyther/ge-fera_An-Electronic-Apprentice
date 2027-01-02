@@ -20,13 +20,29 @@ export interface Translations {
   reviewFrontPlaceholder: string;
   reviewBackPlaceholder: string;
   reviewExportAnki: string;
+  reviewAutoSpeakOn: string;
+  reviewAutoSpeakOff: string;
+  reviewSpeakSide: string;
+  reviewImportCsv: string;
+  reviewImportedToast: (n: number) => string;
+  reviewImportEmpty: string;
   reviewKeyboardHint: string;
   // HomeChat Export / Archive / Search
   homeExportMd: string;
   homeArchiveCourse: string;
   homeArchivedToast: (courseName: string) => string;
+  homeCreateCourseAction: (name: string) => string;
+  homeCourseCreatedToast: (name: string) => string;
+  captureStreamingBadge: string;
   homeSearchInChat: string;
   homeSearchPlaceholder: string;
+  imagePreviewTitle: string;
+  imagePreviewClose: string;
+  imagePreviewZoomIn: string;
+  imagePreviewZoomOut: string;
+  imagePreviewReset: string;
+  imagePreviewPrev: string;
+  imagePreviewNext: string;
   // PDF Region Crop OCR
   readerCropRegionTitle: string;
   readerCropHint: string;
@@ -231,6 +247,12 @@ export interface Translations {
   miniEmptyDefault: string;
   miniInputPlaceholder: string;
   miniSendTitle: string;
+  miniModeApprentice: string;
+  miniModeChat: string;
+  miniChatPlaceholder: string;
+  miniChatEmpty: string;
+  miniNewChat: string;
+  miniOpacityTitle: string;
   // ge-fēra Navigation & HomeChat
   navChat: string;
   navCourses: string;
@@ -330,6 +352,8 @@ export interface Translations {
   examViewCaptureBtn: string;
   codeCopy: string;
   codeCopied: string;
+  latexCopy: string;
+  latexCopied: string;
   // Week 2: Capture, Sketchpad & Voice
   settingsVisionModel: string;
   settingsVisionPlaceholder: string;
@@ -754,6 +778,12 @@ const zh: Translations = {
   miniEmptyDefault: '随口聊点什么，直接开始…',
   miniInputPlaceholder: '输入对话…',
   miniSendTitle: '发送（Enter）',
+  miniModeApprentice: '小悟',
+  miniModeChat: '对话',
+  miniChatPlaceholder: '直接提问或粘贴截图…',
+  miniChatEmpty: '主对话 · 随时提问或 Ctrl+V 贴图',
+  miniNewChat: '新建对话',
+  miniOpacityTitle: '调节窗口透明度',
   navChat: '对话',
   navCourses: '课程',
   navReader: '精读',
@@ -855,6 +885,8 @@ const zh: Translations = {
   examViewCaptureBtn: '查看板书 →',
   codeCopy: '复制',
   codeCopied: '已复制',
+  latexCopy: '复制 LaTeX',
+  latexCopied: '已复制 LaTeX',
   settingsVisionModel: '视觉模型（可选）',
   settingsVisionPlaceholder: '留空则复用主模型',
   settingsSearchKey: '搜索 Key（可选）',
@@ -1065,12 +1097,28 @@ const zh: Translations = {
   reviewFrontPlaceholder: '输入正面问题或概念…',
   reviewBackPlaceholder: '输入背面解析或参考答案…',
   reviewExportAnki: '导出 Anki (.csv)',
+  reviewAutoSpeakOn: '语音听背：开',
+  reviewAutoSpeakOff: '语音听背：关',
+  reviewSpeakSide: '朗读',
+  reviewImportCsv: '导入 CSV / Anki',
+  reviewImportedToast: (n) => `已导入 ${n} 张复习卡`,
+  reviewImportEmpty: '未识别到有效卡片（需至少两列：正面, 背面）',
   reviewKeyboardHint: '空格翻面 · 1 重来 · 2 记得 · 3 牢记',
   homeExportMd: '导出 Markdown',
   homeArchiveCourse: '归档至课程',
   homeArchivedToast: (courseName) => `已归档至「${courseName}」`,
+  homeCreateCourseAction: (name) => `新建课程 · ${name}`,
+  homeCourseCreatedToast: (name) => `已新建课程「${name}」并归档板书`,
+  captureStreamingBadge: '正在流式识别…',
   homeSearchInChat: '搜索当前对话',
   homeSearchPlaceholder: '搜索本对话关键词…',
+  imagePreviewTitle: '点击预览图片',
+  imagePreviewClose: '关闭预览',
+  imagePreviewZoomIn: '放大',
+  imagePreviewZoomOut: '缩小',
+  imagePreviewReset: '重置缩放',
+  imagePreviewPrev: '上一张',
+  imagePreviewNext: '下一张',
   readerCropRegionTitle: '框选识图 / 截公式',
   readerCropHint: '在 PDF 上拖动框选公式或图表区域',
   readerCropOcrBtn: '识图转公式',
@@ -1300,6 +1348,12 @@ const en: Translations = {
   miniEmptyDefault: 'Say anything to start…',
   miniInputPlaceholder: 'Message…',
   miniSendTitle: 'Send (Enter)',
+  miniModeApprentice: 'XiaoWu',
+  miniModeChat: 'Chat',
+  miniChatPlaceholder: 'Ask anything or paste a screenshot…',
+  miniChatEmpty: 'Home Chat · Ask or Ctrl+V a screenshot',
+  miniNewChat: 'New chat',
+  miniOpacityTitle: 'Window opacity',
   navChat: 'Chat',
   navCourses: 'Courses',
   navReader: 'Read',
@@ -1401,6 +1455,8 @@ const en: Translations = {
   examViewCaptureBtn: 'View Board →',
   codeCopy: 'Copy',
   codeCopied: 'Copied',
+  latexCopy: 'Copy LaTeX',
+  latexCopied: 'Copied LaTeX',
   settingsVisionModel: 'Vision Model (optional)',
   settingsVisionPlaceholder: 'Leave blank to reuse primary model',
   settingsSearchKey: 'Search Key (optional)',
@@ -1611,12 +1667,28 @@ const en: Translations = {
   reviewFrontPlaceholder: 'Front question or concept…',
   reviewBackPlaceholder: 'Back answer or explanation…',
   reviewExportAnki: 'Export Anki (.csv)',
+  reviewAutoSpeakOn: 'Audio study: ON',
+  reviewAutoSpeakOff: 'Audio study: OFF',
+  reviewSpeakSide: 'Read aloud',
+  reviewImportCsv: 'Import CSV / Anki',
+  reviewImportedToast: (n) => `Imported ${n} review card(s)`,
+  reviewImportEmpty: 'No valid cards found (need at least Front, Back columns)',
   reviewKeyboardHint: 'Space flip · 1 Again · 2 Good · 3 Easy',
   homeExportMd: 'Export Markdown',
   homeArchiveCourse: 'Archive to Course',
   homeArchivedToast: (courseName) => `Archived to ${courseName}`,
+  homeCreateCourseAction: (name) => `Create Course · ${name}`,
+  homeCourseCreatedToast: (name) => `Created "${name}" and saved board note`,
+  captureStreamingBadge: 'Streaming OCR…',
   homeSearchInChat: 'Search in chat',
   homeSearchPlaceholder: 'Search messages…',
+  imagePreviewTitle: 'Click to preview image',
+  imagePreviewClose: 'Close preview',
+  imagePreviewZoomIn: 'Zoom in',
+  imagePreviewZoomOut: 'Zoom out',
+  imagePreviewReset: 'Reset zoom',
+  imagePreviewPrev: 'Previous image',
+  imagePreviewNext: 'Next image',
   readerCropRegionTitle: 'Crop formula / region',
   readerCropHint: 'Drag on PDF to crop a formula or figure',
   readerCropOcrBtn: 'OCR & Verify',

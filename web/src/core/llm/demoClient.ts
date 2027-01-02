@@ -7,7 +7,12 @@ import type {
   ExamDiagnosis,
 } from '../brain/schema.js';
 import { getMessageText, type ChatMessage } from '../prompts/index.js';
-import { createAbortError, type CompleteJsonOptions, type LLMClient } from './client.js';
+import {
+  createAbortError,
+  type CompleteJsonOptions,
+  type CompleteTextOptions,
+  type LLMClient,
+} from './client.js';
 
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) {
@@ -78,6 +83,72 @@ export class DemoSimulatorClient implements LLMClient {
     }
     options.onStreamText(rawVal);
     return parsed;
+  }
+
+  async completeText(
+    messages: ChatMessage[],
+    options?: CompleteTextOptions
+  ): Promise<string> {
+    await delay(160, options?.signal);
+    const userMsg = messages[1];
+    const userText = getMessageText(userMsg?.content);
+    const imgCount = Array.isArray(userMsg?.content)
+      ? userMsg.content.filter((p) => p.type === 'image_url').length
+      : 0;
+    const isEn = userText.includes('语言：en');
+    const qMatch = /用户问题：\s*"""\s*([\s\S]*?)\s*"""/.exec(userText);
+    const question = qMatch?.[1]?.trim() || '';
+
+    const reply = isEn
+      ? `Here is a direct walkthrough of the **${Math.max(1, imgCount)} attached image(s)**${
+          question ? ` focusing on "${question}"` : ''
+        } (no unrelated course attached):\n\n1. **Structure**: Identify the labeled blocks, signal arrows, or key equations shown in the figure.\n2. **Data/Logic Flow**: Trace the inputs, intermediate steps, and outputs directly from the diagram.\n3. **Takeaway**: Connect a Live vision model in Settings for real OCR and diagram-accurate explanations.`
+      : `已直接围绕你上传的 **${Math.max(1, imgCount)} 张图片**${
+          question ? `及提问「${question}」` : ''
+        }进行讲解（未绑定无关课程）：\n\n1. **结构拆解**：先看图中的核心模块、标注符号或板书主干。\n2. **流程与逻辑**：按箭头/推导顺序梳理输入、处理与输出关系。\n3. **提示**：当前为免 Key 演示模式；在「设置 → 模型与 API」接入支持识图的模型即可获得基于真实图面的详细解析。`;
+
+    let fullReply = reply;
+    const sysText = getMessageText(messages[0]?.content);
+    if (sysText.includes('GF_SUGGEST_COURSE')) {
+      const dedupMatch = /已有课程名[^：]*：(.+)/.exec(userText);
+      const existingRaw = (dedupMatch?.[1] ?? '').toLowerCase();
+      const suggestedName = /risc-?v|指令|流水线|组成/i.test(question)
+        ? isEn
+          ? 'Computer Architecture · RISC-V'
+          : '计算机组成 · RISC-V'
+        : /os|操作系统|死锁|进程/i.test(question)
+          ? isEn
+            ? 'Operating Systems'
+            : '操作系统'
+          : /线代|矩阵|特征值|linear algebra/i.test(question)
+            ? isEn
+              ? 'Linear Algebra'
+              : '线性代数'
+            : /量子|quantum/i.test(question)
+              ? isEn
+                ? 'Quantum Mechanics'
+                : '量子力学'
+              : '';
+      if (suggestedName && !existingRaw.includes(suggestedName.toLowerCase())) {
+        fullReply = `${reply}\n<!--GF_SUGGEST_COURSE:${JSON.stringify({
+          name: suggestedName,
+          category: 'stem',
+        })}-->`;
+      }
+    }
+
+    if (options?.onStreamText) {
+      const steps = Math.min(18, Math.max(4, Math.ceil(fullReply.length / 16)));
+      const chunkSize = Math.max(1, Math.ceil(fullReply.length / steps));
+      for (let pos = chunkSize; pos < fullReply.length; pos += chunkSize) {
+        if (options.signal?.aborted) throw createAbortError();
+        options.onStreamText(fullReply.slice(0, pos));
+        await delay(14, options.signal);
+      }
+      if (options.signal?.aborted) throw createAbortError();
+      options.onStreamText(fullReply);
+    }
+    return fullReply;
   }
 
   async completeJson<T>(

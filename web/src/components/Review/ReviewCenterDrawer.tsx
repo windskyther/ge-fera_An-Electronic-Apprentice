@@ -8,22 +8,33 @@ import {
   Pencil,
   Plus,
   Trash2,
+  Upload,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
   exportReviewCardsToAnkiCsv,
   isCardDue,
+  parseReviewCardsFromCsv,
   type Course,
   type ReviewCard,
   type ReviewQuality,
 } from '@core/index.js';
 import { useI18n } from '../../i18n/index.js';
+import {
+  isSpeechSynthesisSupported,
+  speakText,
+  stopSpeaking,
+} from '../../platform/speech.js';
 import { RichStudyText } from '../RichText/RichStudyText.js';
 
 interface ReviewCenterDrawerProps {
   open: boolean;
   courses: Course[];
   reviewCards: ReviewCard[];
+  ttsVoiceURI?: string;
+  ttsRate?: number;
   onClose: () => void;
   onGradeCard: (cardId: string, quality: ReviewQuality) => Promise<void>;
   onDeleteCard: (cardId: string) => Promise<void>;
@@ -36,6 +47,9 @@ interface ReviewCenterDrawerProps {
     cardId: string,
     patch: { courseId?: string; frontPrompt?: string; backReference?: string }
   ) => Promise<void>;
+  onImportCards?: (
+    cards: Array<{ courseId: string; frontPrompt: string; backReference: string }>
+  ) => Promise<number>;
   onReviewWithApprentice: (courseId: string, prompt: string) => void;
 }
 
@@ -45,20 +59,27 @@ export function ReviewCenterDrawer({
   open,
   courses,
   reviewCards,
+  ttsVoiceURI,
+  ttsRate,
   onClose,
   onGradeCard,
   onDeleteCard,
   onAddCard,
   onUpdateCard,
+  onImportCards,
   onReviewWithApprentice,
 }: ReviewCenterDrawerProps) {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   const [rendered, setRendered] = useState(open);
   const [isClosing, setIsClosing] = useState(false);
   const [tab, setTab] = useState<'due' | 'all'>('due');
   const [courseFilter, setCourseFilter] = useState<string>('all');
   const [focusedCardId, setFocusedCardId] = useState<string | null>(null);
   const [showAnswer, setShowAnswer] = useState(false);
+  const [autoSpeak, setAutoSpeak] = useState(false);
+  const [importFeedback, setImportFeedback] = useState<{ ok: boolean; message: string } | null>(
+    null
+  );
 
   // Create / Edit inline form states
   const [creating, setCreating] = useState(false);
@@ -70,6 +91,8 @@ export function ReviewCenterDrawer({
 
   const prevOpenRef = useRef(false);
   const closeTimerRef = useRef<number | null>(null);
+  const feedbackTimerRef = useRef<number | null>(null);
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const wasOpen = prevOpenRef.current;
@@ -85,6 +108,7 @@ export function ReviewCenterDrawer({
       setCreating(false);
       setEditingCardId(null);
     } else if (!open && wasOpen) {
+      stopSpeaking();
       setIsClosing(true);
       if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
       closeTimerRef.current = window.setTimeout(() => {
@@ -97,7 +121,9 @@ export function ReviewCenterDrawer({
 
   useEffect(() => {
     return () => {
+      stopSpeaking();
       if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+      if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
     };
   }, []);
 
@@ -135,6 +161,13 @@ export function ReviewCenterDrawer({
     setShowAnswer(false);
     setEditingCardId(null);
   }, [activeCard?.id]);
+
+  // Auto-read visible card side when Audio Study mode is enabled
+  useEffect(() => {
+    if (!open || !autoSpeak || !activeCard || creating || editingCardId) return;
+    const text = showAnswer ? activeCard.backReference : activeCard.frontPrompt;
+    speakText(text, lang, { voiceURI: ttsVoiceURI, rate: ttsRate });
+  }, [open, autoSpeak, activeCard?.id, showAnswer, creating, editingCardId, lang, ttsVoiceURI, ttsRate]);
 
   const handleGrade = async (quality: ReviewQuality) => {
     if (!activeCard) return;
@@ -281,6 +314,52 @@ export function ReviewCenterDrawer({
     URL.revokeObjectURL(url);
   };
 
+  const flashImportFeedback = (ok: boolean, message: string) => {
+    setImportFeedback({ ok, message });
+    if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
+    feedbackTimerRef.current = window.setTimeout(() => {
+      feedbackTimerRef.current = null;
+      setImportFeedback(null);
+    }, 3500);
+  };
+
+  const handleImportCsvFiles = async (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file || !onImportCards || courses.length === 0) return;
+    try {
+      const raw = await file.text();
+      const parsed = parseReviewCardsFromCsv(raw);
+      if (parsed.length === 0) {
+        flashImportFeedback(false, t.reviewImportEmpty);
+        return;
+      }
+      const fallbackCourseId = courseFilter !== 'all' ? courseFilter : courses[0].id;
+      const mapped = parsed.map((row) => {
+        const hint = row.courseHint?.trim().toLowerCase();
+        const matched = hint
+          ? courses.find((c) => c.name.trim().toLowerCase() === hint)
+          : undefined;
+        return {
+          courseId: matched?.id ?? fallbackCourseId,
+          frontPrompt: row.frontPrompt,
+          backReference: row.backReference,
+        };
+      });
+      const count = await onImportCards(mapped);
+      flashImportFeedback(count > 0, t.reviewImportedToast(count));
+      if (count > 0) {
+        setTab('due');
+        setFocusedCardId(null);
+      }
+    } catch {
+      flashImportFeedback(false, t.reviewImportEmpty);
+    }
+  };
+
+  const speakCurrentSide = (text: string) => {
+    speakText(text, lang, { voiceURI: ttsVoiceURI, rate: ttsRate });
+  };
+
   return (
     <div
       onClick={onClose}
@@ -306,6 +385,30 @@ export function ReviewCenterDrawer({
             )}
           </div>
           <div className="flex items-center gap-1">
+            {isSpeechSynthesisSupported() && (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !autoSpeak;
+                  setAutoSpeak(next);
+                  if (!next) {
+                    stopSpeaking();
+                  } else if (activeCard && !creating && !editingCardId) {
+                    speakCurrentSide(showAnswer ? activeCard.backReference : activeCard.frontPrompt);
+                  }
+                }}
+                title={autoSpeak ? t.reviewAutoSpeakOn : t.reviewAutoSpeakOff}
+                aria-label={autoSpeak ? t.reviewAutoSpeakOn : t.reviewAutoSpeakOff}
+                aria-pressed={autoSpeak}
+                className={`rounded-full p-1.5 transition-colors cursor-pointer ${
+                  autoSpeak
+                    ? 'bg-[#1c1917] text-white'
+                    : 'text-[#78716c] hover:bg-[#f3eeea] hover:text-[#1c1917]'
+                }`}
+              >
+                {autoSpeak ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+              </button>
+            )}
             {onAddCard && courses.length > 0 && (
               <button
                 type="button"
@@ -320,6 +423,29 @@ export function ReviewCenterDrawer({
               >
                 <Plus className="h-4 w-4" />
               </button>
+            )}
+            {onImportCards && courses.length > 0 && (
+              <>
+                <input
+                  ref={csvInputRef}
+                  type="file"
+                  accept=".csv,.tsv,.txt,text/csv,text/plain"
+                  onChange={(e) => {
+                    void handleImportCsvFiles(e.target.files);
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => csvInputRef.current?.click()}
+                  title={t.reviewImportCsv}
+                  aria-label={t.reviewImportCsv}
+                  className="rounded-full p-1.5 text-[#78716c] hover:bg-[#f3eeea] hover:text-[#1c1917] cursor-pointer"
+                >
+                  <Upload className="h-4 w-4" />
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -396,6 +522,18 @@ export function ReviewCenterDrawer({
 
         {/* Body */}
         <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-4">
+          {importFeedback && (
+            <div
+              className={`animate-ea-fade-in rounded-xl border px-3 py-2 text-xs ${
+                importFeedback.ok
+                  ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                  : 'border-rose-200 bg-rose-50/70 text-rose-900'
+              }`}
+            >
+              {importFeedback.message}
+            </div>
+          )}
+
           {/* Inline Create Card Form */}
           {creating && (
             <form
@@ -552,8 +690,21 @@ export function ReviewCenterDrawer({
               </div>
 
               {/* Front Prompt */}
-              <div className="text-sm leading-relaxed text-[#1c1917]">
-                <RichStudyText content={activeCard.frontPrompt} compact />
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1 text-sm leading-relaxed text-[#1c1917]">
+                  <RichStudyText content={activeCard.frontPrompt} compact />
+                </div>
+                {isSpeechSynthesisSupported() && (
+                  <button
+                    type="button"
+                    onClick={() => speakCurrentSide(activeCard.frontPrompt)}
+                    title={t.reviewSpeakSide}
+                    aria-label={t.reviewSpeakSide}
+                    className="mt-0.5 shrink-0 rounded-md p-1 text-[#9b938b] hover:bg-[#f3eeea] hover:text-[#1c1917] cursor-pointer"
+                  >
+                    <Volume2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
 
               {/* Back Answer / Actions */}
@@ -568,8 +719,19 @@ export function ReviewCenterDrawer({
                 </button>
               ) : (
                 <div className="animate-ea-fade-in space-y-3 border-t border-[#efeae4] pt-3">
-                  <div className="rounded-xl bg-[#faf6f2] p-3 text-[13px] leading-relaxed text-[#292524]">
+                  <div className="relative rounded-xl bg-[#faf6f2] p-3 pr-9 text-[13px] leading-relaxed text-[#292524]">
                     <RichStudyText content={activeCard.backReference} compact />
+                    {isSpeechSynthesisSupported() && (
+                      <button
+                        type="button"
+                        onClick={() => speakCurrentSide(activeCard.backReference)}
+                        title={t.reviewSpeakSide}
+                        aria-label={t.reviewSpeakSide}
+                        className="absolute right-2 top-2 rounded-md p-1 text-[#9b938b] hover:bg-[#efeae4] hover:text-[#1c1917] cursor-pointer"
+                      >
+                        <Volume2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-3 gap-2">

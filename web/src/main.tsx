@@ -1,9 +1,14 @@
-import { StrictMode } from 'react';
+import { Suspense, StrictMode, lazy } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
-import App from './App.js';
-import { MiniCompanionApp } from './components/MiniCompanion/MiniCompanionApp.js';
 import { isMiniCompanionWindow } from './platform/desktop.js';
+
+const App = lazy(() => import('./App.js'));
+const MiniCompanionApp = lazy(() =>
+  import('./components/MiniCompanion/MiniCompanionApp.js').then((m) => ({
+    default: m.MiniCompanionApp,
+  }))
+);
 
 const isMini = isMiniCompanionWindow();
 if (isMini) {
@@ -12,6 +17,8 @@ if (isMini) {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {isMini ? <MiniCompanionApp /> : <App />}
+    <Suspense fallback={null}>
+      {isMini ? <MiniCompanionApp /> : <App />}
+    </Suspense>
   </StrictMode>
 );
