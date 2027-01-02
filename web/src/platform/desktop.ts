@@ -238,6 +238,39 @@ export async function startCurrentWindowDrag(): Promise<void> {
   await getCurrentWindow().startDragging();
 }
 
+export async function setDesktopZoom(mode: 'auto' | 'manual', factor: number): Promise<number> {
+  if (!isTauriRuntime()) return 1;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<number>('set_desktop_zoom', { mode, factor });
+}
+
+export async function getDesktopZoom(): Promise<number> {
+  if (!isTauriRuntime()) return 1;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<number>('get_desktop_zoom');
+}
+
+export function subscribeDesktopZoomChanged(onChange: (zoom: number) => void): () => void {
+  if (!isTauriRuntime()) return () => {};
+  let disposed = false;
+  let unlistenFn: (() => void) | null = null;
+  void import('@tauri-apps/api/event').then(async ({ listen }) => {
+    if (disposed) return;
+    unlistenFn = await listen<number>('ea-desktop-zoom-changed', (event) => {
+      if (typeof event.payload === 'number' && Number.isFinite(event.payload)) {
+        onChange(event.payload);
+      }
+    });
+    if (disposed && unlistenFn) {
+      unlistenFn();
+    }
+  });
+  return () => {
+    disposed = true;
+    if (unlistenFn) unlistenFn();
+  };
+}
+
 const SYNC_CHANNEL_NAME = 'ea-cross-window-sync';
 const WINDOW_INSTANCE_ID = `win_${Math.random().toString(36).slice(2, 10)}`;
 

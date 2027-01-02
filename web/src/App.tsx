@@ -106,8 +106,10 @@ function ViewFallback() {
 import {
   isTauriRuntime,
   setDesktopAlwaysOnTop,
+  setDesktopZoom,
   subscribeAndroidBackButton,
   subscribeCrossWindowSync,
+  subscribeDesktopZoomChanged,
   subscribeMiniWindowClosed,
   toggleDesktopMiniWindow,
 } from './platform/desktop.js';
@@ -400,6 +402,7 @@ export default function App() {
   const lastSyncStatusRef = useRef<P2PSyncSnapshot['status']>('idle');
   const [pinned, setPinned] = useState(false);
   const [miniMode, setMiniMode] = useState(false);
+  const desktopEffectiveZoomRef = useRef<number>(settings.desktopZoom ?? 1);
   const [displayedView, setDisplayedView] = useState<AppView>(activeView);
   const [viewTransition, setViewTransition] = useState<{
     id: number;
@@ -733,6 +736,22 @@ export default function App() {
   }, [init]);
 
   useEffect(() => {
+    if (!initialized || !isTauriRuntime()) return;
+    void setDesktopZoom(settings.desktopZoomMode ?? 'auto', settings.desktopZoom ?? 1).then(
+      (eff) => {
+        desktopEffectiveZoomRef.current = eff;
+      }
+    );
+  }, [initialized, settings.desktopZoomMode, settings.desktopZoom]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    return subscribeDesktopZoomChanged((eff) => {
+      desktopEffectiveZoomRef.current = eff;
+    });
+  }, []);
+
+  useEffect(() => {
     const unsubSync = subscribeCrossWindowSync(() => {
       void syncFromStorage();
     });
@@ -811,6 +830,28 @@ export default function App() {
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      if (isTauriRuntime()) {
+        if (e.key === '=' || e.key === '+' || e.code === 'NumpadAdd') {
+          e.preventDefault();
+          const next = Math.min(1.75, Math.round((desktopEffectiveZoomRef.current + 0.05) * 20) / 20);
+          desktopEffectiveZoomRef.current = next;
+          void updateSettings({ desktopZoomMode: 'manual', desktopZoom: next });
+          return;
+        }
+        if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') {
+          e.preventDefault();
+          const next = Math.max(0.8, Math.round((desktopEffectiveZoomRef.current - 0.05) * 20) / 20);
+          desktopEffectiveZoomRef.current = next;
+          void updateSettings({ desktopZoomMode: 'manual', desktopZoom: next });
+          return;
+        }
+        if (!e.shiftKey && (e.key === '0' || e.code === 'Numpad0')) {
+          e.preventDefault();
+          desktopEffectiveZoomRef.current = 1;
+          void updateSettings({ desktopZoomMode: 'manual', desktopZoom: 1 });
+          return;
+        }
+      }
       const key = e.key.toLowerCase();
       if (key === 'k') {
         e.preventDefault();
@@ -853,7 +894,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onGlobalKeyDown);
     return () => window.removeEventListener('keydown', onGlobalKeyDown);
-  }, [activeView, activeSessionId, setActiveView, startNewHomeConversation]);
+  }, [activeView, activeSessionId, setActiveView, startNewHomeConversation, updateSettings]);
 
   useEffect(() => {
     if (!sessionCourseMenuOpen) return;

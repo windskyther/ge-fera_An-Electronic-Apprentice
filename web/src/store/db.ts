@@ -65,6 +65,7 @@ export interface HomeConversation {
 
 export type AppLanguage = 'zh' | 'en';
 export type AppTheme = 'light' | 'dark' | 'system';
+export type DesktopZoomMode = 'auto' | 'manual';
 
 export interface ApiProfile {
   id: string;
@@ -80,6 +81,8 @@ export interface AppSettings {
   id: 'default';
   language: AppLanguage;
   theme?: AppTheme;
+  desktopZoomMode?: DesktopZoomMode;
+  desktopZoom?: number;
   mode: 'demo' | 'live';
   baseUrl: string;
   apiKey: string;
@@ -98,6 +101,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   id: 'default',
   language: 'zh',
   theme: 'light',
+  desktopZoomMode: 'auto',
+  desktopZoom: 1,
   mode: 'demo',
   baseUrl: 'https://api.deepseek.com/v1',
   apiKey: '',

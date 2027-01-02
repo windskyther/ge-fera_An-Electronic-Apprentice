@@ -17,6 +17,7 @@
     "core:window:allow-set-position",
     "core:window:allow-center",
     "core:window:allow-unmaximize",
+    "core:webview:allow-set-webview-zoom",
     {
       "identifier": "http:default",
       "allow": [

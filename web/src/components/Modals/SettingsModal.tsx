@@ -11,9 +11,12 @@ import {
   HardDrive,
   Loader2,
   Lock,
+  Minus,
+  Monitor,
   Moon,
   Play,
   Plus,
+  RotateCcw,
   SlidersHorizontal,
   Trash2,
   Upload,
@@ -37,7 +40,13 @@ import type {
   WorkspaceSyncPayload,
 } from '@core/index.js';
 import { getTranslations } from '../../i18n/index.js';
-import { detectLocalOllama } from '../../platform/desktop.js';
+import {
+  detectLocalOllama,
+  getDesktopZoom,
+  isTauriRuntime,
+  setDesktopZoom,
+  subscribeDesktopZoomChanged,
+} from '../../platform/desktop.js';
 import {
   isSpeechSynthesisSupported,
   listSpeechVoices,
@@ -52,6 +61,7 @@ import type {
   AppLanguage,
   AppSettings,
   AppTheme,
+  DesktopZoomMode,
   HomeConversation,
   StudySession,
 } from '../../store/db.js';
@@ -221,6 +231,13 @@ export function SettingsModal({
 
   const [language, setLanguage] = useState<AppLanguage>(settings.language ?? 'zh');
   const [theme, setTheme] = useState<AppTheme>(settings.theme ?? 'light');
+  const [desktopZoomMode, setDesktopZoomMode] = useState<DesktopZoomMode>(
+    settings.desktopZoomMode ?? 'auto'
+  );
+  const [desktopZoom, setDesktopZoomState] = useState<number>(settings.desktopZoom ?? 1);
+  const [effectiveDesktopZoom, setEffectiveDesktopZoom] = useState<number>(
+    settings.desktopZoom ?? 1
+  );
   const [mode, setMode] = useState<'demo' | 'live'>(settings.mode);
   const [profiles, setProfiles] = useState<ApiProfile[]>(
     () => buildInitialProfiles(settings).profiles
@@ -259,6 +276,9 @@ export function SettingsModal({
       setRendered(true);
       setLanguage(settings.language ?? 'zh');
       setTheme(settings.theme ?? 'light');
+      setDesktopZoomMode(settings.desktopZoomMode ?? 'auto');
+      setDesktopZoomState(settings.desktopZoom ?? 1);
+      setEffectiveDesktopZoom(settings.desktopZoom ?? 1);
       setMode(settings.mode);
       const seeded = buildInitialProfiles(settings);
       setProfiles(seeded.profiles);
@@ -296,6 +316,21 @@ export function SettingsModal({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
+
+  useEffect(() => {
+    if (!open || !isTauriRuntime()) return;
+    let alive = true;
+    void getDesktopZoom().then((z) => {
+      if (alive && Number.isFinite(z)) setEffectiveDesktopZoom(z);
+    });
+    const unsub = subscribeDesktopZoomChanged((z) => {
+      if (alive && Number.isFinite(z)) setEffectiveDesktopZoom(z);
+    });
+    return () => {
+      alive = false;
+      unsub();
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open || !isSpeechSynthesisSupported()) return;
@@ -373,6 +408,40 @@ export function SettingsModal({
     void onSave({ theme: nextTheme });
   };
 
+  const clampDesktopZoom = (v: number): number =>
+    Math.min(1.75, Math.max(0.8, Math.round(v * 20) / 20));
+
+  const handleDesktopZoomModeChange = (nextMode: DesktopZoomMode) => {
+    setDesktopZoomMode(nextMode);
+    if (nextMode === 'manual') {
+      const target = clampDesktopZoom(effectiveDesktopZoom);
+      setDesktopZoomState(target);
+      setEffectiveDesktopZoom(target);
+      void setDesktopZoom('manual', target).then((eff) => setEffectiveDesktopZoom(eff));
+      void onSave({ desktopZoomMode: 'manual', desktopZoom: target });
+    } else {
+      void setDesktopZoom('auto', desktopZoom).then((eff) => setEffectiveDesktopZoom(eff));
+      void onSave({ desktopZoomMode: 'auto' });
+    }
+  };
+
+  const handleDesktopZoomPreview = (rawVal: number) => {
+    const val = clampDesktopZoom(rawVal);
+    setDesktopZoomMode('manual');
+    setDesktopZoomState(val);
+    setEffectiveDesktopZoom(val);
+    void setDesktopZoom('manual', val).then((eff) => setEffectiveDesktopZoom(eff));
+  };
+
+  const handleDesktopZoomCommit = (rawVal: number) => {
+    const val = clampDesktopZoom(rawVal);
+    setDesktopZoomMode('manual');
+    setDesktopZoomState(val);
+    setEffectiveDesktopZoom(val);
+    void setDesktopZoom('manual', val).then((eff) => setEffectiveDesktopZoom(eff));
+    void onSave({ desktopZoomMode: 'manual', desktopZoom: val });
+  };
+
   const handleVoiceChange = (nextVoiceURI: string) => {
     setTtsVoiceURI(nextVoiceURI);
     void onSave({ ttsVoiceURI: nextVoiceURI });
@@ -423,6 +492,8 @@ export function SettingsModal({
     await onSave({
       language,
       theme,
+      desktopZoomMode,
+      desktopZoom,
       mode,
       apiProfiles: cleanedProfiles,
       activeApiProfileId: savedActive.id,
@@ -693,6 +764,128 @@ export function SettingsModal({
                     ))}
                   </div>
                 </div>
+
+                {/* Desktop-only Page Scale Control */}
+                {isTauriRuntime() && (
+                  <div className="space-y-3 rounded-2xl border border-[#e7e0d9] bg-white px-4 py-3.5">
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                      <span className="inline-flex items-center gap-2 text-xs font-medium text-[#1c1917]">
+                        <Monitor className="h-3.5 w-3.5 text-[#6e6760]" />
+                        {t.settingsDesktopZoomLabel}
+                        <span className="rounded-md bg-[#f3eeea] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#1c1917]">
+                          {Math.round(effectiveDesktopZoom * 100)}%
+                        </span>
+                      </span>
+                      <div className="relative grid w-full sm:w-auto grid-cols-2 rounded-lg bg-[#ece6df] p-0.5 text-xs">
+                        <span
+                          aria-hidden="true"
+                          className={`pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-md bg-[#1c1917] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                            desktopZoomMode === 'manual' ? 'translate-x-full' : 'translate-x-0'
+                          }`}
+                        />
+                        {(
+                          [
+                            { id: 'auto' as const, label: t.settingsDesktopZoomAuto },
+                            { id: 'manual' as const, label: t.settingsDesktopZoomManual },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => handleDesktopZoomModeChange(opt.id)}
+                            className={`relative z-10 whitespace-nowrap rounded-md px-3 py-1 font-medium transition-colors cursor-pointer ${
+                              desktopZoomMode === opt.id
+                                ? 'text-white gf-pill-active'
+                                : 'text-[#6e6760] hover:text-[#1c1917]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[0.85, 1, 1.15, 1.25, 1.5].map((preset) => {
+                        const active =
+                          desktopZoomMode === 'manual' &&
+                          Math.round(desktopZoom * 100) === Math.round(preset * 100);
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => handleDesktopZoomCommit(preset)}
+                            className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-medium transition-colors cursor-pointer ${
+                              active
+                                ? 'border-[#1c1917] bg-[#1c1917] text-white gf-pill-active'
+                                : 'border-[#e7e0d9] bg-[#faf6f2] text-[#57534e] hover:border-[#cfc6bd] hover:text-[#1c1917]'
+                            }`}
+                          >
+                            {Math.round(preset * 100)}%
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() => handleDesktopZoomCommit(1)}
+                        className="ml-auto inline-flex items-center gap-1 rounded-full border border-[#e7e0d9] bg-[#faf6f2] px-2.5 py-0.5 text-[11px] font-medium text-[#57534e] transition-colors hover:border-[#1c1917] hover:text-[#1c1917] cursor-pointer"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        {t.settingsDesktopZoomReset}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        disabled={
+                          (desktopZoomMode === 'auto' ? effectiveDesktopZoom : desktopZoom) <= 0.8
+                        }
+                        onClick={() =>
+                          handleDesktopZoomCommit(
+                            (desktopZoomMode === 'auto' ? effectiveDesktopZoom : desktopZoom) - 0.05
+                          )
+                        }
+                        aria-label="-5%"
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#e7e0d9] bg-[#faf6f2] text-[#44403c] transition-colors hover:border-[#1c1917] hover:text-[#1c1917] disabled:opacity-35 cursor-pointer"
+                      >
+                        <Minus className="h-3.5 w-3.5" />
+                      </button>
+                      <input
+                        type="range"
+                        min={0.8}
+                        max={1.75}
+                        step={0.05}
+                        value={desktopZoomMode === 'auto' ? effectiveDesktopZoom : desktopZoom}
+                        onChange={(e) => handleDesktopZoomPreview(Number(e.target.value))}
+                        onPointerUp={(e) => handleDesktopZoomCommit(Number(e.currentTarget.value))}
+                        onKeyUp={(e) => handleDesktopZoomCommit(Number(e.currentTarget.value))}
+                        className="h-1.5 flex-1 accent-[#1c1917] cursor-pointer"
+                      />
+                      <button
+                        type="button"
+                        disabled={
+                          (desktopZoomMode === 'auto' ? effectiveDesktopZoom : desktopZoom) >= 1.75
+                        }
+                        onClick={() =>
+                          handleDesktopZoomCommit(
+                            (desktopZoomMode === 'auto' ? effectiveDesktopZoom : desktopZoom) + 0.05
+                          )
+                        }
+                        aria-label="+5%"
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#e7e0d9] bg-[#faf6f2] text-[#44403c] transition-colors hover:border-[#1c1917] hover:text-[#1c1917] disabled:opacity-35 cursor-pointer"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    <p className="text-[11px] leading-relaxed text-[#78716c]">
+                      {desktopZoomMode === 'auto'
+                        ? t.settingsDesktopZoomHintAuto
+                        : t.settingsDesktopZoomHintManual}
+                    </p>
+                  </div>
+                )}
 
                 {/* Voice & Rate Picker */}
                 {isSpeechSynthesisSupported() && (

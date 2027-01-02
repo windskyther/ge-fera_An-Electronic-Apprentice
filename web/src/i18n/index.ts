@@ -476,6 +476,12 @@ export interface Translations {
   settingsThemeLight: string;
   settingsThemeDark: string;
   settingsThemeSystem: string;
+  settingsDesktopZoomLabel: string;
+  settingsDesktopZoomAuto: string;
+  settingsDesktopZoomManual: string;
+  settingsDesktopZoomReset: string;
+  settingsDesktopZoomHintAuto: string;
+  settingsDesktopZoomHintManual: string;
   chatEdit: string;
   chatEditSave: string;
   chatEditCancel: string;
@@ -1003,6 +1009,14 @@ const zh: Translations = {
   settingsThemeLight: '浅色',
   settingsThemeDark: '深色',
   settingsThemeSystem: '跟随系统',
+  settingsDesktopZoomLabel: '页面大小',
+  settingsDesktopZoomAuto: '自适应窗口',
+  settingsDesktopZoomManual: '手动调节',
+  settingsDesktopZoomReset: '重置',
+  settingsDesktopZoomHintAuto:
+    '拉大或最大化窗口时自动等比放大页面；也可直接点选比例或按 Ctrl +/- 微调',
+  settingsDesktopZoomHintManual:
+    '当前为固定缩放比例，可拖动滑块或按 Ctrl + / Ctrl - / Ctrl 0 随时调整',
   chatEdit: '编辑',
   chatEditSave: '重新发送',
   chatEditCancel: '取消',
@@ -1573,6 +1587,14 @@ const en: Translations = {
   settingsThemeLight: 'Light',
   settingsThemeDark: 'Dark',
   settingsThemeSystem: 'System',
+  settingsDesktopZoomLabel: 'Page Scale',
+  settingsDesktopZoomAuto: 'Auto-fit',
+  settingsDesktopZoomManual: 'Manual',
+  settingsDesktopZoomReset: 'Reset',
+  settingsDesktopZoomHintAuto:
+    'Automatically scales the page when enlarging or maximizing the window. Pick a preset or press Ctrl +/- anytime.',
+  settingsDesktopZoomHintManual:
+    'Fixed page scale. Drag the slider or press Ctrl + / Ctrl - / Ctrl 0 anytime.',
   chatEdit: 'Edit',
   chatEditSave: 'Send',
   chatEditCancel: 'Cancel',

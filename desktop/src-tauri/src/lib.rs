@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf};
+use std::{fs, path::PathBuf, sync::Mutex};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -21,6 +21,101 @@ struct WindowRect {
 struct WindowStateFile {
     main: Option<WindowRect>,
     mini: Option<WindowRect>,
+    zoom_mode: Option<String>,
+    zoom_factor: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+struct ZoomConfig {
+    mode: String,
+    manual_factor: f64,
+    last_applied_pct: u32,
+}
+
+impl Default for ZoomConfig {
+    fn default() -> Self {
+        Self {
+            mode: "auto".to_string(),
+            manual_factor: 1.0,
+            last_applied_pct: 100,
+        }
+    }
+}
+
+fn clamp_zoom(factor: f64) -> f64 {
+    if !factor.is_finite() {
+        return 1.0;
+    }
+    (factor.clamp(0.80, 1.75) * 20.0).round() / 20.0
+}
+
+fn save_zoom_pref(app: &AppHandle, mode: &str, factor: f64) {
+    let Some(path) = window_state_path(app) else {
+        return;
+    };
+    let mut state = load_window_state(app);
+    state.zoom_mode = Some(mode.to_string());
+    state.zoom_factor = Some(clamp_zoom(factor));
+    if let Ok(json) = serde_json::to_string_pretty(&state) {
+        let _ = fs::write(path, json);
+    }
+}
+
+fn compute_auto_zoom(window: &WebviewWindow) -> f64 {
+    let Ok(size) = window.inner_size() else {
+        return 1.0;
+    };
+    if size.width < 200 || size.height < 200 {
+        return 1.0;
+    }
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let logical_w = size.width as f64 / scale;
+    let logical_h = size.height as f64 / scale;
+    const BASE_W: f64 = 1180.0;
+    const BASE_H: f64 = 780.0;
+    let ratio = ((logical_w / BASE_W) * (logical_h / BASE_H)).sqrt();
+    if ratio <= 1.03 {
+        1.0
+    } else {
+        clamp_zoom((1.0 + (ratio - 1.0) * 0.7).min(1.50))
+    }
+}
+
+fn apply_main_zoom(app: &AppHandle, force: bool) -> f64 {
+    let Some(main_win) = app.get_webview_window("main") else {
+        return 1.0;
+    };
+    let zoom_state = app.state::<Mutex<ZoomConfig>>();
+    if main_win.is_minimized().unwrap_or(false) {
+        return zoom_state
+            .lock()
+            .map(|cfg| cfg.last_applied_pct as f64 / 100.0)
+            .unwrap_or(1.0);
+    }
+
+    let (target_factor, should_apply) = {
+        let Ok(mut cfg) = zoom_state.lock() else {
+            return 1.0;
+        };
+        let target = if cfg.mode == "manual" {
+            clamp_zoom(cfg.manual_factor)
+        } else {
+            compute_auto_zoom(&main_win)
+        };
+        let pct = (target * 100.0).round() as u32;
+        if force || pct != cfg.last_applied_pct {
+            cfg.last_applied_pct = pct;
+            (target, true)
+        } else {
+            (target, false)
+        }
+    };
+
+    if should_apply {
+        let _ = main_win.set_zoom(target_factor);
+        let _ = app.emit("ea-desktop-zoom-changed", target_factor);
+    }
+    target_factor
 }
 
 fn window_state_path(app: &AppHandle) -> Option<PathBuf> {
@@ -227,11 +322,41 @@ fn broadcast_sync(app: AppHandle, source_window: String) -> Result<(), String> {
         .map_err(|e| format!("跨窗口同步广播失败: {e}"))
 }
 
+#[tauri::command]
+fn set_desktop_zoom(app: AppHandle, mode: String, factor: f64) -> Result<f64, String> {
+    let normalized_mode = if mode.trim().eq_ignore_ascii_case("manual") {
+        "manual"
+    } else {
+        "auto"
+    };
+    let clamped = clamp_zoom(factor);
+    {
+        let zoom_state = app.state::<Mutex<ZoomConfig>>();
+        let mut cfg = zoom_state
+            .lock()
+            .map_err(|_| "缩放状态锁不可用".to_string())?;
+        cfg.mode = normalized_mode.to_string();
+        cfg.manual_factor = clamped;
+    }
+    save_zoom_pref(&app, normalized_mode, clamped);
+    Ok(apply_main_zoom(&app, true))
+}
+
+#[tauri::command]
+fn get_desktop_zoom(app: AppHandle) -> Result<f64, String> {
+    let zoom_state = app.state::<Mutex<ZoomConfig>>();
+    let cfg = zoom_state
+        .lock()
+        .map_err(|_| "缩放状态锁不可用".to_string())?;
+    Ok(cfg.last_applied_pct as f64 / 100.0)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let shortcut = Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyG);
 
     tauri::Builder::default()
+        .manage(Mutex::new(ZoomConfig::default()))
         .plugin(tauri_plugin_http::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -245,12 +370,28 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle();
 
-            // 1. Restore main window geometry if valid on a connected monitor
+            // 1. Restore main window geometry and zoom preference if valid on a connected monitor
             if let Some(main_win) = handle.get_webview_window("main") {
                 let state = load_window_state(handle);
                 if let Some(rect) = state.main.as_ref() {
                     let _ = restore_window_geometry(&main_win, rect, 340, 480);
                 }
+                {
+                    let zoom_state = handle.state::<Mutex<ZoomConfig>>();
+                    if let Ok(mut cfg) = zoom_state.lock() {
+                        if let Some(mode) = state.zoom_mode.as_deref() {
+                            cfg.mode = if mode.eq_ignore_ascii_case("manual") {
+                                "manual".to_string()
+                            } else {
+                                "auto".to_string()
+                            };
+                        }
+                        if let Some(factor) = state.zoom_factor {
+                            cfg.manual_factor = clamp_zoom(factor);
+                        }
+                    };
+                }
+                let _ = apply_main_zoom(handle, true);
             }
 
             // 2. Build system tray icon & context menu
@@ -313,9 +454,17 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. } => {
+            WindowEvent::Moved(_) | WindowEvent::CloseRequested { .. } => {
                 if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
                     capture_and_save_geometry(&wv);
+                }
+            }
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
+                    capture_and_save_geometry(&wv);
+                }
+                if window.label() == "main" {
+                    let _ = apply_main_zoom(window.app_handle(), false);
                 }
             }
             WindowEvent::Destroyed => {
@@ -333,7 +482,9 @@ pub fn run() {
             set_always_on_top,
             toggle_mini_window,
             close_mini_window,
-            broadcast_sync
+            broadcast_sync,
+            set_desktop_zoom,
+            get_desktop_zoom
         ])
         .run(tauri::generate_context!())
         .expect("error while running Electronic Apprentice desktop app");
